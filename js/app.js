@@ -25,6 +25,7 @@ const CONFIG = {
   volumeStep: 0.05,            // cambio con flechas ↑ ↓
   defaultVolume: 0.8,
   maxFileMB: 50,               // límite por archivo del almacenamiento gratuito
+  storageLimitGB: 10,          // cupo gratuito de Backblaze (para el círculo de espacio)
   /* Conexión con Supabase (la clave "publishable" es pública por diseño; lo que protege tus datos son las reglas del proyecto) */
   supabaseUrl: 'https://phhlkybgxezcymixajnj.supabase.co',
   supabaseKey: 'sb_publishable_mir-9ntK2ZBXFsgbuqvGqA_eyyTCeGv',
@@ -792,6 +793,10 @@ function openMenu(btn, id) {
     (inList ? `<button type="button" role="menuitem" data-m="remove">Quitar de esta lista</button>` : '') +
     `<button type="button" role="menuitem" class="danger" data-m="delete">Eliminar de la biblioteca</button>`;
   menu.dataset.id = id;
+  placeMenu(btn);
+}
+function placeMenu(btn) {
+  const menu = $('#menu');
   menu.hidden = false;
   const r = btn.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
   let x = Math.max(8, Math.min(r.right - w, innerWidth - w - 8));
@@ -802,18 +807,31 @@ const closeMenu = () => { $('#menu').hidden = true; };
 
 function setView(type, id = null) {
   state.view = { type, id };
-  state.query = ''; $('#search').value = '';
+  state.query = ''; $('#search').value = ''; $('#topbar').classList.remove('searching');
   state.sort = type === 'list' ? 'manual' : type === 'album' ? 'track' : 'added';
-  buildSortOptions(); renderNav(); renderMain();
+  renderNav(); renderMain();
   $('#rows').scrollTop = 0;
 }
-function buildSortOptions() {
+/* Opciones de orden según la vista; se muestran en el menú del botón de ordenar */
+function sortOptions() {
   const opts = [['added', 'Recientes'], ['title', 'Título'], ['artist', 'Autor']];
   if (state.view.type === 'list') opts.unshift(['manual', 'Orden de la lista']);
   if (state.view.type === 'album') opts.unshift(['track', 'Nº de pista']);
-  const sel = $('#sort');
-  sel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
-  sel.value = state.sort;
+  return opts;
+}
+function openSortMenu(btn) {
+  const menu = $('#menu');
+  menu.innerHTML = `<div class="mh">Ordenar por</div>` + sortOptions().map(([v, l]) =>
+    `<button type="button" role="menuitemradio" aria-checked="${v === state.sort}" data-sort="${v}">${l}</button>`).join('');
+  menu.dataset.id = '';
+  placeMenu(btn);
+}
+
+/* ---- Búsqueda (en móvil la lupa abre el campo sobre la barra superior) ---- */
+function setSearching(on) {
+  $('#topbar').classList.toggle('searching', on);
+  if (on) { $('#search').focus(); return; }
+  if (state.query) { state.query = ''; $('#search').value = ''; renderRows(); }
 }
 
 function renderNav() {
@@ -827,6 +845,32 @@ function renderNav() {
   h += `<button class="nav-item new" type="button" data-act="newlist">${icon('plus')}<span>Nueva lista</span></button>`;
   h += `<button class="nav-item new" type="button" data-act="logout">${icon('logout')}<span>Cerrar sesión</span></button>`;
   $('#nav').innerHTML = h;
+  renderQuota();
+}
+
+/* ---- Espacio usado (círculo de la barra superior) ----
+   Suma el tamaño de los archivos subidos desde Orpheus y lo compara con el cupo gratuito de Backblaze (CONFIG.storageLimitGB).
+   Cian normal; naranja cuando se supera el 90 %. */
+function storageUsed() { let n = 0; for (const it of state.items.values()) n += it.size || 0; return n; }
+function setRing(fg, r, pct) {
+  const c = 2 * Math.PI * r;
+  fg.style.strokeDasharray = `${(c * pct) / 100} ${c}`;
+  fg.style.opacity = pct > 0 ? 1 : 0;
+  fg.closest('svg').classList.toggle('warn', pct >= 90);
+}
+function renderQuota() {
+  const lim = CONFIG.storageLimitGB, limit = lim * 1e9, used = storageUsed();
+  const pct = limit ? Math.min(100, (used / limit) * 100) : 0;
+  const gb = b => (b / 1e9).toFixed(3);
+  const n = state.items.size;
+  setRing($('#ringSmFg'), 17, pct); setRing($('#ringLgFg'), 60, pct);
+  $('#quotaPct').textContent = used && pct < 1 ? '<1%' : Math.round(pct) + '%';
+  $('#quotaUsed').textContent = `${(used / 1e9).toFixed(2)} GB`;
+  $('#quotaOf').textContent = `de ${lim} GB`;
+  $('#quotaBtn').setAttribute('aria-label', `Espacio usado: ${pct.toFixed(1)}% (${gb(used)} GB de ${lim} GB)`);
+  $('#quotaLgPct').textContent = pct.toFixed(1) + '%';
+  $('#quotaLgAmt').textContent = `${gb(used)} GB / ${lim} GB`;
+  $('#quotaLgFree').textContent = `Libre: ${gb(Math.max(0, limit - used))} GB, ${n} ${n === 1 ? 'archivo' : 'archivos'}`;
 }
 
 function renderMain() {
@@ -839,9 +883,9 @@ function renderMain() {
   if (v.type === 'list') title = getList(v.id)?.name || 'Lista';
   $('#viewTitle').textContent = title;
   $('#viewActions').innerHTML = v.type === 'list'
-    ? `<button class="btn ghost" type="button" data-act="rename-list">Renombrar</button><button class="btn ghost danger" type="button" data-act="delete-list">Eliminar lista</button>`
-    : v.type === 'album' ? `<button class="btn ghost" type="button" data-act="to-albums">Todos los álbumes</button>` : '';
-  $('#playAll').hidden = $('#sort').hidden = v.type === 'albums';
+    ? `<button class="btn ghost sm" type="button" data-act="rename-list" aria-label="Renombrar lista">${icon('edit')}<span class="lbl">Renombrar</span></button><button class="btn ghost sm danger" type="button" data-act="delete-list" aria-label="Eliminar lista">${icon('trash')}<span class="lbl">Eliminar lista</span></button>`
+    : v.type === 'album' ? `<button class="btn ghost sm" type="button" data-act="to-albums" aria-label="Todos los álbumes">${icon('back')}<span class="lbl">Todos los álbumes</span></button>` : '';
+  $('#playAll').hidden = $('#sortBtn').hidden = v.type === 'albums';
   renderRows();
 }
 
@@ -906,6 +950,9 @@ function updateNowPlaying() {
   $('#npTitle').textContent = it ? it.title : 'Nada seleccionado';
   $('#npArtist').textContent = it ? (it.artist || 'Sin autor') : 'Elige algo de la biblioteca';
   $('#npCover').innerHTML = it ? coverHTML(it) : icon('feather', 'style="width:26px;height:26px"');
+  $('#miniCover').innerHTML = it ? coverHTML(it) : '';
+  $('#miniTitle').textContent = it ? it.title : '';
+  $('#miniArtist').textContent = it ? (it.artist || 'Sin autor') : '';
   updatePlayIcon();
   if (!it && state.expanded) setExpanded(false);
 }
@@ -913,6 +960,8 @@ function updatePlayIcon() {
   const playing = !audio.paused && !audio.ended;
   $('#playBtn use').setAttribute('href', playing ? '#i-pause' : '#i-play');
   $('#playBtn').setAttribute('aria-label', playing ? 'Pausar' : 'Reproducir');
+  $('#miniPlay use').setAttribute('href', playing ? '#i-pause' : '#i-play');
+  $('#miniPlay').setAttribute('aria-label', playing ? 'Pausar' : 'Reproducir');
 }
 function updateModes() {
   const s = $('#shuffleBtn'), r = $('#repeatBtn');
@@ -927,6 +976,7 @@ function updateTimes() {
   $('#tCur').textContent = fmt(audio.currentTime || 0);
   $('#tDur').textContent = fmt(d);
   if (!scrubbing) setRange($('#seek'), d ? (audio.currentTime / d) * 1000 : 0, 1000);
+  $('#miniProg').style.width = (d ? Math.min(100, (audio.currentTime / d) * 100) : 0) + '%';
 }
 function updateVolume() {
   const v = audio.muted ? 0 : audio.volume;
@@ -970,7 +1020,8 @@ function setExpanded(on) {
   const b = $('#expandBtn');
   b.setAttribute('aria-expanded', String(on));
   b.setAttribute('aria-label', on ? 'Cerrar cola de reproducción' : 'Abrir cola de reproducción');
-  if (on) { renderQueue(); $('#player').scrollTop = 0; }
+  $('#player').classList.remove('scrolled');
+  if (on) { renderQueue(); $('#pScroll').scrollTop = 0; }
 }
 function removeFromQueue(i) {
   const id = state.order[i]; if (id == null) return;
@@ -999,7 +1050,7 @@ function bindQueue() {
   });
   list.addEventListener('pointermove', e => {
     if (!drag || e.pointerId !== drag.pid) return;
-    const sc = $('#player'), r = sc.getBoundingClientRect();
+    const sc = $('#pScroll'), r = sc.getBoundingClientRect();
     if (e.clientY < r.top + 36) sc.scrollTop -= 14; else if (e.clientY > r.bottom - 36) sc.scrollTop += 14;
     let before = null;
     for (const s of list.children) {
@@ -1032,16 +1083,23 @@ function bindQueue() {
 
 /* Deslizar hacia abajo para cerrar la ventana (solo si el panel está arriba del todo) */
 function bindSheet() {
-  const p = $('#player');
+  const p = $('#player'), sc = $('#pScroll');
   let y0 = null, dy = 0;
+  /* Al deslizar la cola hacia abajo, aparece la canción actual compacta arriba (los botones ya quedan fijos abajo) */
+  sc.addEventListener('scroll', () => {
+    if (!state.expanded) return;
+    p.classList.toggle('scrolled', sc.scrollTop > Math.max(80, $('.now').offsetHeight - 80));
+  }, { passive: true });
+  $('#miniMain').onclick = () => sc.scrollTo({ top: 0, behavior: 'smooth' });
+  $('#miniPlay').onclick = togglePlay;
   p.addEventListener('touchstart', e => {
-    if (!state.expanded || p.scrollTop > 0 || e.target.closest('.q-handle,input[type=range]')) { y0 = null; return; }
+    if (!state.expanded || sc.scrollTop > 0 || e.target.closest('.q-handle,input[type=range],.ctrl,.vol,.mini')) { y0 = null; return; }
     y0 = e.touches[0].clientY; dy = 0;
   }, { passive: true });
   p.addEventListener('touchmove', e => {
     if (y0 == null) return;
     dy = e.touches[0].clientY - y0;
-    if (dy > 0 && p.scrollTop <= 0) {
+    if (dy > 0 && sc.scrollTop <= 0) {
       if (e.cancelable) e.preventDefault();
       p.style.transition = 'none'; p.style.transform = `translateY(${dy}px)`;
     } else { p.style.transform = ''; }
@@ -1097,7 +1155,7 @@ function setHeadCollapsed(on, save = true) {
   $('#app').classList.toggle('top-hidden', on);
   const b = $('#headToggle');
   b.setAttribute('aria-expanded', String(!on));
-  b.setAttribute('aria-label', on ? 'Mostrar herramientas' : 'Ocultar herramientas');
+  b.setAttribute('aria-label', on ? 'Mostrar barra superior' : 'Ocultar barra superior');
   if (save) { try { localStorage.setItem('orpheus-head', on ? '1' : '0'); } catch (e) {} }
 }
 
@@ -1120,7 +1178,12 @@ function bindEvents() {
   $('#editForm').onsubmit = saveEdit;
   $('#edCancel').onclick = () => $('#editDlg').close();
   $('#search').oninput = e => { state.query = e.target.value; renderRows(); };
-  $('#sort').onchange = e => { state.sort = e.target.value; renderRows(); };
+  $('#sortBtn').onclick = e => openSortMenu(e.currentTarget);
+  $('#searchBtn').onclick = () => setSearching(true);
+  $('#searchClose').onclick = () => setSearching(false);
+  $('#search').addEventListener('keydown', e => { if (e.key === 'Escape') setSearching(false); });
+  $('#quotaBtn').onclick = () => $('#quotaDlg').showModal();
+  $('#quotaClose').onclick = () => $('#quotaDlg').close();
   $('.head').addEventListener('click', e => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     if (b.dataset.act === 'rename-list') renameList();
@@ -1149,6 +1212,7 @@ function bindEvents() {
   /* Menú contextual */
   $('#menu').addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.sort) { state.sort = b.dataset.sort; closeMenu(); renderRows(); return; }
     const id = $('#menu').dataset.id; closeMenu();
     if (b.dataset.m === 'add') addToList(b.dataset.list, id);
     else if (b.dataset.m === 'newlist') newList(id);
@@ -1275,7 +1339,7 @@ async function runSync(silent) {
   if (r === 'busy') return;
   if (!Cloud.hasSession()) { $('#toast').hidden = true; await showLogin(); return runSync(silent); }
   if (r === 'ok') {
-    await loadFromDB(); buildSortOptions(); renderNav(); renderMain();
+    await loadFromDB(); renderNav(); renderMain();
     if (!silent) $('#toast').hidden = true;
   } else if (!silent) toast('Sin conexión: se muestra la copia guardada en este dispositivo', 4000);
 }
@@ -1312,7 +1376,7 @@ async function logout() {
 
   try { setHeadCollapsed(localStorage.getItem('orpheus-head') === '1', false); } catch (e) {}
   bindEvents();
-  buildSortOptions(); renderNav(); renderMain();
+  renderNav(); renderMain();
   updateNowPlaying(); updateModes(); updateVolume(); updateTimes();
 
   if (!persistent) toast('El guardado local no está disponible: se usará solo la nube mientras la página esté abierta', 6000);
