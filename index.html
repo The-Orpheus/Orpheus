@@ -64,13 +64,13 @@
     <span class="spacer"></span>
     <label class="search" id="searchBox"><svg class="i"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Buscar" aria-label="Buscar" autocomplete="off"></label>
     <button class="icon-btn" id="searchClose" type="button" aria-label="Cerrar búsqueda"><svg class="i"><use href="#i-x"/></svg></button>
-    <div class="top-actions">
+    <div class="top-actions" id="topActions">
       <button class="icon-btn" id="searchBtn" type="button" aria-label="Buscar" title="Buscar"><svg class="i"><use href="#i-search"/></svg></button>
-      <button class="icon-btn" id="sortBtn" type="button" aria-label="Ordenar" aria-haspopup="menu" title="Ordenar"><svg class="i"><use href="#i-sort"/></svg></button>
       <button class="icon-btn" id="playAll" type="button" aria-label="Reproducir todo" title="Reproducir todo"><svg class="i" style="fill:currentColor"><use href="#i-play"/></svg></button>
       <button class="icon-btn" id="playShuffle" type="button" aria-label="Aleatorio de toda la biblioteca" title="Aleatorio de toda la biblioteca"><svg class="i"><use href="#i-shuffle"/></svg></button>
       <button class="icon-btn add" id="addBtn" type="button" aria-label="Añadir archivos" title="Añadir archivos"><svg class="i"><use href="#i-plus"/></svg></button>
     </div>
+    <button class="icon-btn lists-btn" id="listsBtn" type="button" aria-label="Ver listas" aria-expanded="false" aria-pressed="false" title="Listas"><svg class="i"><use href="#i-list"/></svg></button>
   </header>
 
   <!-- ============ NAVEGACIÓN ============ -->
@@ -87,6 +87,7 @@
       </div>
       <div class="head-actions">
         <span id="viewActions"></span>
+        <button class="icon-btn" id="sortBtn" type="button" aria-label="Ordenar" aria-haspopup="menu" title="Ordenar"><svg class="i"><use href="#i-sort"/></svg></button>
         <button class="icon-btn" id="headToggle" type="button" aria-label="Ocultar barra superior" aria-expanded="true"><svg class="i"><use href="#i-chev"/></svg></button>
       </div>
     </header>
