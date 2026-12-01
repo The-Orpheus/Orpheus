@@ -924,3 +924,45 @@ dialog::backdrop { background: var(--scrim); }
   .player.expanded .icon-btn { width: 40px; height: 40px; }
   .player.expanded .play-btn { width: 52px; height: 52px; }
 }
+
+
+/* =====================================================================
+   12. BOTÓN DE LISTAS (despliega las secciones y oculta el resto de botones)
+   ===================================================================== */
+:root { --top-h: 56px; }
+.app { position: relative; }
+.main { grid-column: 1 / -1; }
+
+/* Las secciones pasan a un panel desplegable bajo la barra superior */
+.side {
+  display: none;
+  position: absolute;
+  top: var(--top-h);
+  left: 0;
+  bottom: var(--player-h);
+  width: 264px;
+  z-index: 45;
+  padding: 14px;
+  border-right: 1px solid var(--line);
+  border-bottom: 0;
+  box-shadow: var(--shadow);
+}
+.app.lists-open .side { display: flex; }
+
+/* Con el panel abierto: se ocultan búsqueda y botones, y el de listas queda fijo y naranja */
+.app.lists-open .topbar .search,
+.app.lists-open #topActions { display: none; }
+.lists-btn { margin-left: 6px; flex: none; width: 38px; height: 38px; }
+.lists-btn .i { width: 21px; height: 21px; }
+.lists-btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.lists-btn[aria-pressed="true"]:hover { background: var(--accent); color: var(--on-accent); filter: brightness(1.08); }
+
+@media (max-width: 820px) {
+  :root { --top-h: 52px; }
+  .side { width: min(86vw, 300px); }
+  .side .nav { flex-direction: column; overflow: visible; }
+  .side .nav-label { display: block; }
+  .side .nav-item { border: 0; border-radius: 10px; padding: 9px 10px; }
+  .side .nav-item span { flex: 1; max-width: none; }
+  .lists-btn { width: 36px; height: 36px; }
+}
