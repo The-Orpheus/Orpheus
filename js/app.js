@@ -827,6 +827,19 @@ function openSortMenu(btn) {
   placeMenu(btn);
 }
 
+/* ---- Panel de listas (botón de la barra superior) ---- */
+function setListsOpen(on) {
+  if (on) document.documentElement.style.setProperty('--top-h', $('#topbar').offsetHeight + 'px');   // el panel nace justo bajo la barra real
+  $('#app').classList.toggle('lists-open', on);
+  const b = $('#listsBtn');
+  b.setAttribute('aria-pressed', String(on));
+  b.setAttribute('aria-expanded', String(on));
+  b.setAttribute('aria-label', on ? 'Cerrar listas' : 'Ver listas');
+}
+document.addEventListener('pointerdown', e => {
+  if ($('#app').classList.contains('lists-open') && !e.target.closest('.side, #listsBtn, dialog, .menu')) setListsOpen(false);
+});
+
 /* ---- Búsqueda (en móvil la lupa abre el campo sobre la barra superior) ---- */
 function setSearching(on) {
   $('#topbar').classList.toggle('searching', on);
@@ -1164,6 +1177,7 @@ function bindEvents() {
   /* Navegación */
   $('#nav').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
+    setListsOpen(false);
     if (b.dataset.act === 'newlist') return newList().then(l => l && setView('list', l.id));
     if (b.dataset.act === 'logout') return logout();
     if (b.dataset.view) setView(b.dataset.view, b.dataset.id || null);
@@ -1179,6 +1193,7 @@ function bindEvents() {
   $('#edCancel').onclick = () => $('#editDlg').close();
   $('#search').oninput = e => { state.query = e.target.value; renderRows(); };
   $('#sortBtn').onclick = e => openSortMenu(e.currentTarget);
+  $('#listsBtn').onclick = () => setListsOpen(!$('#app').classList.contains('lists-open'));
   $('#searchBtn').onclick = () => setSearching(true);
   $('#searchClose').onclick = () => setSearching(false);
   $('#search').addEventListener('keydown', e => { if (e.key === 'Escape') setSearching(false); });
@@ -1293,7 +1308,7 @@ function bindEvents() {
   addEventListener('keydown', e => {
     if (e.target.closest('input,select,textarea,dialog')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#menu').hidden) closeMenu(); else if (state.expanded) setExpanded(false); return; }
+    if (e.key === 'Escape') { if (!$('#menu').hidden) closeMenu(); else if (state.expanded) setExpanded(false); else setListsOpen(false); return; }
     if (e.key === ' ' && !e.target.closest('button,.row,.menu')) { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); e.shiftKey ? step(1) : (audio.currentTime += CONFIG.seekStepSec); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? prev() : (audio.currentTime -= CONFIG.seekStepSec); }
