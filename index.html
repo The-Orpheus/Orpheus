@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=5">
+<link rel="stylesheet" href="css/style.css?v=6">
 </head>
 
 <body>
@@ -35,55 +35,93 @@
   <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
   <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M3 6h11M3 12h8M3 18h5"/><path d="M18 5v14"/><polyline points="15 16 18 19 21 16"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></symbol>
   <symbol id="i-feather" viewBox="0 0 24 24"><path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/></symbol>
 </svg>
 
 <div class="app" id="app">
 
-  <!-- ============ BARRA LATERAL ============ -->
-  <aside class="side">
+  <!-- ============ BARRA SUPERIOR (todo en una sola fila) ============ -->
+  <header class="topbar" id="topbar">
+    <!-- Círculo de espacio: se rellena solo (ver renderQuota en app.js) -->
+    <button class="quota" id="quotaBtn" type="button" aria-haspopup="dialog" aria-label="Espacio usado" title="Espacio usado">
+      <span class="ring-wrap">
+        <svg class="ring" viewBox="0 0 44 44" aria-hidden="true">
+          <circle class="ring-bg" cx="22" cy="22" r="17"/>
+          <circle class="ring-fg" id="ringSmFg" cx="22" cy="22" r="17" transform="rotate(-90 22 22)"/>
+        </svg>
+        <span class="quota-pct" id="quotaPct">0%</span>
+      </span>
+      <span class="quota-txt"><b id="quotaUsed">0 GB</b><small id="quotaOf"></small></span>
+    </button>
     <a class="brand" href="./" aria-label="Orpheus">
-      <img class="brand-logo" src="assets/logo.svg" alt="" width="44" height="56">
+      <img class="brand-logo" src="assets/logo.svg" alt="" width="27" height="34">
       <span class="wordmark">Orpheus</span>
     </a>
+    <span class="spacer"></span>
+    <label class="search" id="searchBox"><svg class="i"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Buscar" aria-label="Buscar" autocomplete="off"></label>
+    <button class="icon-btn" id="searchClose" type="button" aria-label="Cerrar búsqueda"><svg class="i"><use href="#i-x"/></svg></button>
+    <div class="top-actions">
+      <button class="icon-btn" id="searchBtn" type="button" aria-label="Buscar" title="Buscar"><svg class="i"><use href="#i-search"/></svg></button>
+      <button class="icon-btn" id="sortBtn" type="button" aria-label="Ordenar" aria-haspopup="menu" title="Ordenar"><svg class="i"><use href="#i-sort"/></svg></button>
+      <button class="icon-btn" id="playAll" type="button" aria-label="Reproducir todo" title="Reproducir todo"><svg class="i" style="fill:currentColor"><use href="#i-play"/></svg></button>
+      <button class="icon-btn" id="playShuffle" type="button" aria-label="Aleatorio de toda la biblioteca" title="Aleatorio de toda la biblioteca"><svg class="i"><use href="#i-shuffle"/></svg></button>
+      <button class="icon-btn add" id="addBtn" type="button" aria-label="Añadir archivos" title="Añadir archivos"><svg class="i"><use href="#i-plus"/></svg></button>
+    </div>
+  </header>
+
+  <!-- ============ NAVEGACIÓN ============ -->
+  <aside class="side">
     <nav class="nav" id="nav" aria-label="Secciones"></nav>
   </aside>
 
   <!-- ============ CONTENIDO ============ -->
   <main class="main">
     <header class="head" id="head">
-      <div class="head-top">
-        <div class="head-title">
-          <h1 id="viewTitle">Biblioteca</h1>
-          <p class="sub" id="viewSub"></p>
-        </div>
-        <div class="head-actions">
-          <button class="btn" id="playShuffle" type="button" title="Reproducir un elemento al azar de la biblioteca"><svg class="i"><use href="#i-shuffle"/></svg><span class="lbl">Aleatorio</span></button>
-          <button class="btn primary" id="addBtn" type="button" title="Añadir archivos"><svg class="i"><use href="#i-plus"/></svg><span class="lbl">Añadir</span></button>
-          <button class="icon-btn" id="headToggle" type="button" aria-label="Ocultar herramientas" aria-expanded="true"><svg class="i"><use href="#i-chev"/></svg></button>
-        </div>
+      <div class="head-title">
+        <h1 id="viewTitle">Biblioteca</h1>
+        <p class="sub" id="viewSub"></p>
       </div>
-      <div class="tools" id="tools">
-        <button class="btn" id="playAll" type="button"><svg class="i" style="fill:currentColor"><use href="#i-play"/></svg>Reproducir</button>
+      <div class="head-actions">
         <span id="viewActions"></span>
-        <span class="spacer"></span>
-        <label class="search"><svg class="i"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Buscar" aria-label="Buscar" autocomplete="off"></label>
-        <select id="sort" aria-label="Ordenar"></select>
+        <button class="icon-btn" id="headToggle" type="button" aria-label="Ocultar barra superior" aria-expanded="true"><svg class="i"><use href="#i-chev"/></svg></button>
       </div>
     </header>
     <div class="rows" id="rows" role="list"></div>
   </main>
 
-  <!-- ============ BARRA INFERIOR ============ -->
+  <!-- ============ REPRODUCTOR ============
+       Cerrado: barra inferior.
+       Desplegado: #pScroll se desplaza (portada grande + cola); .mini y .ctrl quedan SIEMPRE visibles. -->
   <footer class="player idle" id="player">
-    <div class="now">
-      <button class="icon-btn expand-btn" id="expandBtn" type="button" aria-label="Abrir cola de reproducción" aria-expanded="false"><svg class="i"><use href="#i-chev"/></svg></button>
-      <div class="np-cover" id="npCover"></div>
-      <div class="np-text">
-        <div class="np-t" id="npTitle">Nada seleccionado</div>
-        <div class="np-a" id="npArtist">Elige algo de la biblioteca</div>
+    <div class="p-scroll" id="pScroll">
+      <div class="now">
+        <button class="icon-btn expand-btn" id="expandBtn" type="button" aria-label="Abrir cola de reproducción" aria-expanded="false"><svg class="i"><use href="#i-chev"/></svg></button>
+        <div class="np-cover" id="npCover"></div>
+        <div class="np-text">
+          <div class="np-t" id="npTitle">Nada seleccionado</div>
+          <div class="np-a" id="npArtist">Elige algo de la biblioteca</div>
+        </div>
       </div>
+      <section class="queue" id="queue" hidden aria-label="Cola de reproducción">
+        <div class="q-head"><b>Cola</b><span id="qInfo"></span></div>
+        <div class="q-scroll" id="qScroll"><div class="q-list" id="qList" role="list"></div></div>
+      </section>
     </div>
+
+    <!-- Canción actual compacta: aparece arriba al deslizar la cola hacia abajo -->
+    <div class="mini" id="mini">
+      <button class="mini-main" id="miniMain" type="button" aria-label="Volver a la portada">
+        <span class="mini-cover" id="miniCover"></span>
+        <span class="mini-text"><span class="np-t" id="miniTitle"></span><span class="np-a" id="miniArtist"></span></span>
+      </button>
+      <button class="icon-btn mini-play" id="miniPlay" type="button" aria-label="Reproducir"><svg class="i"><use href="#i-play"/></svg></button>
+      <i class="mini-prog" id="miniProg"></i>
+    </div>
+
     <div class="ctrl">
       <div class="btns">
         <button class="icon-btn" id="shuffleBtn" type="button" aria-label="Aleatorio" aria-pressed="false"><svg class="i"><use href="#i-shuffle"/></svg></button>
@@ -102,10 +140,6 @@
       <button class="icon-btn" id="muteBtn" type="button" aria-label="Silenciar"><svg class="i"><use href="#i-vol"/></svg></button>
       <input type="range" id="volume" min="0" max="1" step="0.01" value="0.8" aria-label="Volumen">
     </div>
-    <section class="queue" id="queue" hidden aria-label="Cola de reproducción">
-      <div class="q-head"><b>Cola</b><span id="qInfo"></span></div>
-      <div class="q-scroll" id="qScroll"><div class="q-list" id="qList" role="list"></div></div>
-    </section>
   </footer>
 </div>
 
@@ -149,10 +183,27 @@
   </form>
 </dialog>
 
+<dialog id="quotaDlg">
+  <div class="dlg-body quota-body">
+    <h2>Espacio</h2>
+    <div class="ring-lg-wrap">
+      <svg class="ring ring-lg" viewBox="0 0 160 160" aria-hidden="true">
+        <circle class="ring-bg" cx="80" cy="80" r="60"/>
+        <circle class="ring-fg" id="ringLgFg" cx="80" cy="80" r="60" transform="rotate(-90 80 80)"/>
+      </svg>
+      <span class="ring-lg-pct" id="quotaLgPct">0%</span>
+    </div>
+    <p class="quota-amount" id="quotaLgAmt"></p>
+    <p id="quotaLgFree"></p>
+    <p class="quota-note">Se calcula sumando el tamaño de los archivos que subiste desde Orpheus. Puede diferir un poco de lo que marca el panel del almacenamiento.</p>
+    <div class="dlg-actions"><button class="btn primary" id="quotaClose" type="button">Cerrar</button></div>
+  </div>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <div class="drop" id="drop" hidden>Suelta los archivos para añadirlos</div>
 <input type="file" id="fileInput" accept=".mp3,audio/*" multiple hidden>
 
-<script src="js/app.js?v=5"></script>
+<script src="js/app.js?v=6"></script>
 </body>
 </html>
