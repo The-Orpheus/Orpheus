@@ -205,6 +205,11 @@ const Cloud = (() => {
       return j.url;
     },
     removeFile: id => wk('/f/' + enc(id), { method: 'DELETE' }),
+    /* Carátulas: se guardan en Backblaze como "cov-<id>"; en Supabase solo queda la clave */
+    uploadCover: async (id, dataUrl) => {
+      const blob = await (await fetch(dataUrl)).blob();
+      await wk('/f/' + enc('cov-' + id), { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+    },
   };
 })();
 
@@ -238,11 +243,20 @@ const DB = (() => {
     for (const x of q) {
       try {
         if (x.op === 'put') {
-          const v = await Local.get(x.store, x.id);
-          if (v) { await Cloud.putRow(x.store, x.id, v); mark(x.store, x.id, true); }
+          let v = await Local.get(x.store, x.id);
+          if (v) {
+            if (x.store === 'items' && v.cover && !v.coverKey) {   // primero el archivo en Backblaze, luego la fila
+              await Cloud.uploadCover(v.id, v.cover);
+              v = { ...v, coverKey: 'cov-' + v.id };
+              await Local.put(x.store, v);
+            }
+            const row = x.store === 'items' ? (({ cover, ...rest }) => rest)(v) : v;   // sin imagen en Supabase
+            await Cloud.putRow(x.store, x.id, row);
+            mark(x.store, x.id, true);
+          }
         } else {
           await Cloud.delRow(x.store, x.id);
-          if (x.store === 'items') await Cloud.removeFile(x.id).catch(e => { if (e.status !== 404 && e.status !== 400) throw e; });
+          if (x.store === 'items') for (const k of [x.id, 'cov-' + x.id]) await Cloud.removeFile(k).catch(e => { if (e.status !== 404 && e.status !== 400) throw e; });
           mark(x.store, x.id, false);
         }
       } catch (e) { rest.push(x); }
@@ -264,6 +278,7 @@ const DB = (() => {
       for (const r of rows) {
         synced.add(r.id);
         if (!blocked.has(store + ':' + r.id)) await Local.put(store, r.data);
+        if (store === 'items' && r.data && r.data.cover && !r.data.coverKey) queue('put', store, r.id);   // migración
       }
       for (const v of local) {
         if (inCloud.has(v.id) || blocked.has(store + ':' + v.id)) continue;
@@ -587,7 +602,7 @@ function setMediaSession(item) {
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: item.title, artist: item.artist || '', album: item.album || '',
-      artwork: item.cover ? [{ src: item.cover, sizes: '512x512', type: 'image/jpeg' }] : [],
+      artwork: coverSrc(item) ? [{ src: coverSrc(item), sizes: '512x512', type: 'image/jpeg' }] : [],
     });
   } catch (e) {}
 }
@@ -607,9 +622,9 @@ function getAlbums() {
   for (const it of state.items.values()) {
     const k = albumKey(it.album); if (!k) continue;
     let a = map.get(k);
-    if (!a) { a = { key: k, name: it.album.trim(), ids: [], artists: new Map(), cover: null, duration: 0 }; map.set(k, a); }
+    if (!a) { a = { key: k, name: it.album.trim(), ids: [], artists: new Map(), coverItem: null, duration: 0 }; map.set(k, a); }
     a.ids.push(it.id); a.duration += it.duration || 0;
-    if (!a.cover && it.cover) a.cover = it.cover;
+    if (!a.coverItem && (it.cover || it.coverKey)) a.coverItem = it;
     const ar = (it.artist || '').trim(); if (ar) a.artists.set(ar, (a.artists.get(ar) || 0) + 1);
   }
   return [...map.values()].map(a => {
@@ -747,9 +762,32 @@ async function removeFromList(itemId) {
 
 /* ============================== 8. UI ============================== */
 const PLACEHOLDER_VARIANTS = 4;   // debe coincidir con las variantes .ph[data-v] del CSS
+/* Carátula: copia local (data URL) o URL firmada de Backblaze (dura 6 h; se renueva a las 5 h) */
+const coverCache = new Map(), coverPending = new Set();
+let coverTimer = null;
+function coverSrc(it) {
+  if (!it) return null;
+  if (it.cover) return it.cover;
+  if (!it.coverKey) return null;
+  const c = coverCache.get(it.id);
+  if (c && Date.now() - c.t < 5 * 3600e3) return c.url;
+  if (!coverPending.has(it.id)) {
+    coverPending.add(it.id);
+    DB.streamUrl(it.coverKey)
+      .then(url => { coverCache.set(it.id, { url, t: Date.now() }); scheduleCoverRefresh(); })
+      .catch(() => {})
+      .finally(() => coverPending.delete(it.id));
+  }
+  return null;
+}
+function scheduleCoverRefresh() {
+  clearTimeout(coverTimer);
+  coverTimer = setTimeout(() => { renderRows(); updateNowPlaying(); if (state.expanded) renderQueue(); }, 120);
+}
 function coverHTML(it) {
-  return it.cover
-    ? `<img src="${it.cover}" alt="" loading="lazy" decoding="async">`
+  const src = coverSrc(it);
+  return src
+    ? `<img src="${src}" alt="" loading="lazy" decoding="async">`
     : `<div class="ph" data-v="${hash(it.id) % PLACEHOLDER_VARIANTS}">${esc((it.title || '?').trim().charAt(0).toUpperCase())}</div>`;
 }
 const icon = (name, extra = '') => `<svg class="i" ${extra}><use href="#i-${name}"/></svg>`;
@@ -923,7 +961,7 @@ function rowHTML(it) {
 }
 
 const albumHTML = a => `<button class="album" type="button" data-album="${esc(a.key)}">
-    <div class="alb-cover">${a.cover ? `<img src="${a.cover}" alt="" loading="lazy" decoding="async">` : `<div class="ph" data-v="${hash(a.key) % PLACEHOLDER_VARIANTS}">${esc(a.name.charAt(0).toUpperCase())}</div>`}</div>
+    <div class="alb-cover">${coverSrc(a.coverItem) ? `<img src="${coverSrc(a.coverItem)}" alt="" loading="lazy" decoding="async">` : `<div class="ph" data-v="${hash(a.key) % PLACEHOLDER_VARIANTS}">${esc(a.name.charAt(0).toUpperCase())}</div>`}</div>
     <div class="alb-name">${esc(a.name)}</div>
     <div class="alb-sub">${esc(a.artist || 'Sin autor')} · ${a.ids.length}</div>
   </button>`;
