@@ -1,0 +1,35 @@
+# Orpheus 2.1 · todo en línea, solo Backblaze
+
+Todo el proyecto vive en esta única carpeta. Se sube completa a GitHub y se edita desde ahí.
+
+```
+Orpheus/
+├── index.html          La página
+├── css/style.css       Estilos
+├── js/app.js           Toda la lógica
+├── assets/             Logo
+├── worker/worker.js    Código del Worker de Cloudflare (se pega en Cloudflare, no se ejecuta en GitHub)
+├── herramientas/       Herramienta de uso único para copiar tu biblioteca de Supabase (bórrala al terminar)
+└── LEEME.md            Esta guía
+```
+
+## Instalación (en este orden)
+
+1. **Cloudflare:** abre tu Worker → *Edit code* → pega todo `worker/worker.js` → *Deploy*. En *Settings → Variables and Secrets* añade (o cambia) el Secret `APP_PASSWORD` con tu contraseña. No toques `B2_KEY_ID`, `B2_APP_KEY`, `SIGN_SECRET` ni `ALLOWED_USER_ID`.
+2. **GitHub:** sube el contenido de esta carpeta al repositorio (arrastra `index.html`, `css`, `js`, `assets`, `worker` y `herramientas`), reemplazando lo anterior. Borra del repositorio `migrar.html` y `migrar-datos.html` si estaban en la raíz.
+3. **Solo si tu biblioteca aún está en Supabase:** abre `https://the-orpheus.github.io/Orpheus/herramientas/migrar-desde-supabase.html` y sigue la pantalla. Al terminar, borra la carpeta `herramientas` del repositorio.
+4. Abre la página en una ventana privada, entra con tu contraseña y comprueba que todo está.
+
+## Tus reglas y cómo se cumplen
+
+- **No se guarda nada en el dispositivo:** sin base de datos local ni copias de canciones o carátulas. Todo se descarga al abrir y vive en la memoria de la pestaña. La sesión solo dura mientras la pestaña esté abierta. Al abrir esta versión se borran solos los restos de versiones anteriores.
+- **Solo Backblaze:** canciones, carátulas, biblioteca (un archivo JSON) y ajustes viven en tu bucket. Supabase ya no se usa. Cloudflare sigue como intermediario gratuito (sin él, la clave de Backblaze quedaría a la vista en la página).
+- **Rendimiento:** la lista de 265 canciones aparece en menos de medio segundo; las carátulas se piden solo cuando se ven; los enlaces de las siguientes canciones se preparan por adelantado.
+- **Contraseña única:** guardada en Cloudflare, nunca dentro de la página. Tras 5 intentos fallidos desde una conexión se bloquea 30 minutos.
+
+## Notas
+
+- Para que un dispositivo recuerde la sesión, en `js/app.js` cambia `rememberLogin: false` por `true` (eso sí guarda la sesión en el dispositivo).
+- Los cambios se suben a los pocos segundos; si cierras la pestaña con cambios sin subir, el navegador te avisa.
+- `worker/worker.js` solo contiene el nombre de tu bucket y su dirección pública, nunca claves ni contraseñas (esas viven en Cloudflare).
+- Si editas `js/app.js` o `css/style.css`, sube también `index.html` con el número `?v=` cambiado (por ejemplo `?v=10`) para que los navegadores descarguen la versión nueva.

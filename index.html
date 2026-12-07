@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=6">
+<link rel="stylesheet" href="css/style.css?v=9">
 </head>
 
 <body>
@@ -161,9 +161,8 @@
 <dialog id="login">
   <form class="dlg-body" id="loginForm">
     <h2>Entrar a Orpheus</h2>
-    <p>Usa el correo y la contraseña de tu cuenta. Solo tendrás que hacerlo una vez en cada dispositivo.</p>
-    <input id="loginEmail" type="email" name="email" autocomplete="username" placeholder="Correo" required>
-    <input id="loginPass" type="password" name="password" autocomplete="current-password" placeholder="Contraseña" required>
+    <p>Escribe tu contraseña para entrar.</p>
+    <input id="loginPass" type="password" name="password" autocomplete="off" placeholder="Contraseña" required>
     <p class="err" id="loginErr" role="alert" hidden></p>
     <div class="dlg-actions"><button class="btn primary" id="loginOk" type="submit">Entrar</button></div>
   </form>
@@ -205,6 +204,6 @@
 <div class="drop" id="drop" hidden>Suelta los archivos para añadirlos</div>
 <input type="file" id="fileInput" accept=".mp3,audio/*" multiple hidden>
 
-<script src="js/app.js?v=6"></script>
+<script src="js/app.js?v=9"></script>
 </body>
 </html>

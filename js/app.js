@@ -5,7 +5,7 @@
 
    1. CONFIG      ajustes
    2. UTILS       funciones pequeñas
-   3. DB          guardado local (IndexedDB)
+   3. DB          conexión con la nube (Worker + Backblaze); nada se guarda en el dispositivo
    4. TAGS        lectura de datos del archivo (nombre, autor, carátula)
    5. STATE       estado de la app
    6. PLAYER      reproducción, cola, aleatorio, repetir
@@ -18,18 +18,14 @@
 /* ============================ 1. CONFIG ============================ */
 const CONFIG = {
   logoSrc: 'assets/logo.svg',  // logo de la app (también se usa en el estado vacío)
-  dbName: 'qurupeco-db',        // nombre heredado: se mantiene para no perder la biblioteca ya guardada
-  dbVersion: 1,
+  rememberLogin: false,        // false = la sesión se borra al cerrar la pestaña (nada queda en el dispositivo); true = recordar la sesión
   coverMaxPx: 512,             // tamaño máximo de carátula guardada
   seekStepSec: 5,              // salto con flechas ← →
   volumeStep: 0.05,            // cambio con flechas ↑ ↓
   defaultVolume: 0.8,
   maxFileMB: 50,               // límite por archivo del almacenamiento gratuito
   storageLimitGB: 10,          // cupo gratuito de Backblaze (para el círculo de espacio)
-  /* Conexión con Supabase (la clave "publishable" es pública por diseño; lo que protege tus datos son las reglas del proyecto) */
-  supabaseUrl: 'https://phhlkybgxezcymixajnj.supabase.co',
-  supabaseKey: 'sb_publishable_mir-9ntK2ZBXFsgbuqvGqA_eyyTCeGv',
-  /* Worker de Cloudflare que guarda y reproduce las canciones (Backblaze B2). Pega aquí su dirección. */
+  /* Worker de Cloudflare: es el único servidor (inicio de sesión, biblioteca y archivos en Backblaze B2) */
   workerUrl: 'https://orpheus-audio.frozxd162.workers.dev',
 };
 
@@ -62,279 +58,202 @@ function mimeFor(name, type) {
 }
 
 /* ============================== 3. DB ============================== */
-/* Dos capas que trabajan juntas:
-   · Local → IndexedDB del navegador: solo guarda los datos de la biblioteca (títulos, portadas, listas) para que la página abra rápido.
-   · Cloud → Supabase (inicio de sesión + tablas de datos) y un Worker de Cloudflare que guarda las canciones en Backblaze B2.
-   El AUDIO nunca se guarda en el dispositivo: se reproduce por streaming desde la nube.
-   Stores: items (datos), lists (listas), settings (ajustes, solo locales) · files = solo se usa para subir a la nube la biblioteca antigua */
+/* Todo vive en línea. NADA se guarda en el dispositivo:
+   · La biblioteca (títulos, listas, ajustes) se descarga al abrir la página y vive solo en la memoria de la pestaña.
+   · Cada cambio se envía al Worker de Cloudflare, que lo guarda en un archivo JSON dentro de Backblaze B2.
+   · Audio y carátulas se piden por streaming desde Backblaze y tampoco se guardan.
+   · La sesión se guarda solo mientras la pestaña esté abierta (CONFIG.rememberLogin = true la haría permanente). */
 
-/* ---- Local (IndexedDB) ---- */
-const Local = (() => {
-  let db = null, useMem = false;
-  const mem = { items: new Map(), files: new Map(), lists: new Map(), settings: new Map() };
-  const keyOf = { items: 'id', files: 'id', lists: 'id', settings: 'key' };
-
-  function open() {
-    return new Promise((res, rej) => {
-      if (!window.indexedDB) return rej(new Error('sin IndexedDB'));
-      const r = indexedDB.open(CONFIG.dbName, CONFIG.dbVersion);
-      r.onupgradeneeded = () => {
-        const d = r.result;
-        for (const s of Object.keys(keyOf)) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: keyOf[s] });
-      };
-      r.onsuccess = () => { db = r.result; res(); };
-      r.onerror = () => rej(r.error);
-    });
-  }
-  function tx(store, mode, fn) {
-    return new Promise((res, rej) => {
-      const t = db.transaction(store, mode);
-      const req = fn(t.objectStore(store));
-      t.oncomplete = () => res(req ? req.result : undefined);
-      t.onerror = () => rej(t.error);
-      t.onabort = () => rej(t.error);
-    });
-  }
-  return {
-    async init() { try { await open(); } catch (e) { useMem = true; console.warn('Guardado local no disponible', e); } return !useMem; },
-    all: s => useMem ? Promise.resolve([...mem[s].values()]) : tx(s, 'readonly', st => st.getAll()),
-    get: (s, k) => useMem ? Promise.resolve(mem[s].get(k)) : tx(s, 'readonly', st => st.get(k)),
-    put: (s, v) => useMem ? (mem[s].set(v[keyOf[s]], v), Promise.resolve()) : tx(s, 'readwrite', st => { st.put(v); }),
-    del: (s, k) => useMem ? (mem[s].delete(k), Promise.resolve()) : tx(s, 'readwrite', st => { st.delete(k); }),
-    clear: s => useMem ? (mem[s].clear(), Promise.resolve()) : tx(s, 'readwrite', st => { st.clear(); }),
-  };
-})();
-
-/* ---- Cloud (Supabase, sin librerías: solo fetch) ---- */
+/* ---- Cloud: el Worker de Cloudflare (sesión, biblioteca y archivos en Backblaze B2) ---- */
 const Cloud = (() => {
-  const U = CONFIG.supabaseUrl.replace(/\/+$/, ''), K = CONFIG.supabaseKey, SKEY = 'orpheus-session';
-  const enc = encodeURIComponent;
-  let session = null, refreshing = null;
-  try { session = JSON.parse(localStorage.getItem(SKEY)); } catch (e) { session = null; }
+  const W = CONFIG.workerUrl.replace(/\/+$/, ''), SKEY = 'orpheus-token', enc = encodeURIComponent;
+  const keep = CONFIG.rememberLogin ? localStorage : sessionStorage;
+  let session = null;                                   // { token, exp }
+  try { session = JSON.parse(keep.getItem(SKEY)); } catch (e) { session = null; }
+  if (!session || !session.token) session = null;
 
   const save = s => {
     session = s;
-    try { s ? localStorage.setItem(SKEY, JSON.stringify(s)) : localStorage.removeItem(SKEY); } catch (e) {}
+    try { s ? keep.setItem(SKEY, JSON.stringify(s)) : keep.removeItem(SKEY); } catch (e) {}
   };
-  const fromAuth = j => ({
-    access_token: j.access_token, refresh_token: j.refresh_token,
-    expires_at: j.expires_at || Math.floor(Date.now() / 1000) + (j.expires_in || 3600),
-    user_id: j.user.id, email: j.user.email,
-  });
   function fail(msg, status) { const e = new Error(msg); e.status = status; return e; }
 
-  async function authCall(path, body) {
-    const r = await fetch(`${U}/auth/v1/${path}`, {
-      method: 'POST', headers: { apikey: K, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw fail(j.error_description || j.msg || j.message || 'Error de autenticación', r.status);
-    return j;
-  }
-  function refresh() {
-    if (refreshing) return refreshing;
-    const p = (async () => {
-      try { save(fromAuth(await authCall('token?grant_type=refresh_token', { refresh_token: session.refresh_token }))); }
-      catch (e) { if (e.status) save(null); throw e; }     // con status = el servidor la rechazó; sin status = no hay conexión
-    })();
-    refreshing = p;
-    p.then(() => { refreshing = null; }, () => { refreshing = null; });
-    return p;
-  }
-  async function token() {
-    if (!session) throw fail('Sin sesión', 401);
-    if (session.expires_at - 60 < Date.now() / 1000) await refresh();
-    if (!session) throw fail('Sesión caducada', 401);
-    return session.access_token;
-  }
-  async function api(path, opts = {}) {
-    const t = await token();
-    const r = await fetch(U + path, { ...opts, headers: { apikey: K, Authorization: 'Bearer ' + t, ...(opts.headers || {}) } });
-    if (!r.ok) {
-      let m = ''; try { const j = await r.json(); m = j.message || j.error || ''; } catch (e) {}
-      throw fail(m || `Error ${r.status}`, r.status);
+  /* Llamada al Worker. Un error sin "status" significa que no hay conexión */
+  async function call(path, opts = {}, withAuth = true) {
+    const headers = { ...(opts.headers || {}) };
+    if (withAuth) {
+      if (!session) throw fail('Sin sesión', 401);
+      headers.Authorization = 'Bearer ' + session.token;
     }
-    return r;
+    const r = await fetch(W + path, { ...opts, headers, cache: 'no-store' });
+    if (r.ok || r.status === 304) return r;
+    let m = ''; try { const j = await r.json(); m = j.error || j.message || ''; } catch (e) {}
+    if (withAuth && r.status === 401) save(null);       // el Worker ya no acepta esta sesión
+    throw fail(m || `Error ${r.status}`, r.status);
   }
-  const uid = () => { if (!session) throw fail('Sin sesión', 401); return session.user_id; };
-  const W = CONFIG.workerUrl.replace(/\/+$/, '');
-  /* Llamadas al Worker (audio): llevan la sesión de Supabase para que sepa que eres tú */
-  async function wk(path, opts = {}) {
-    const t = await token();
-    const r = await fetch(W + path, { ...opts, headers: { Authorization: 'Bearer ' + t, ...(opts.headers || {}) } });
-    if (!r.ok) {
-      let m = ''; try { const j = await r.json(); m = j.error || j.message || ''; } catch (e) {}
-      throw fail(m || `Error ${r.status}`, r.status);
-    }
-    return r;
-  }
+  const post = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
   return {
     hasSession: () => !!session,
-    token,
-    signIn: async (email, password) => { save(fromAuth(await authCall('token?grant_type=password', { email, password }))); },
+    signIn: async password => { const r = await call('/login', post({ password }), false); save(await r.json()); },
     signOut: () => save(null),
 
-    /* Datos (títulos, listas…) */
-    async pullRows(store) {
-      const out = [];
-      for (let off = 0; ; off += 1000) {
-        const r = await api(`/rest/v1/orpheus_data?select=id,data&store=eq.${store}&order=id&limit=1000&offset=${off}`);
-        const rows = await r.json();
-        out.push(...rows);
-        if (rows.length < 1000) break;
-      }
-      return out;
+    /* Biblioteca (títulos, listas, favoritos, ajustes): un archivo JSON en Backblaze */
+    async pullLibrary(etag) {
+      const r = await call('/library', { headers: etag ? { 'If-None-Match': etag } : {} });
+      if (r.status === 304) return { same: true };
+      const j = await r.json();
+      return { etag: r.headers.get('ETag') || '', items: j.items || {}, lists: j.lists || {}, prefs: j.prefs || {} };
     },
-    putRow: (store, id, data) => api('/rest/v1/orpheus_data?on_conflict=user_id,store,id', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({ user_id: uid(), store, id, data, updated_at: new Date().toISOString() }),
-    }),
-    delRow: (store, id) => api(`/rest/v1/orpheus_data?store=eq.${store}&id=eq.${enc(id)}`, { method: 'DELETE' }),
+    pushPatch: patch => call('/library/patch', post(patch)),
 
-    /* Archivos de audio (Worker → Backblaze B2, bucket privado) */
-    uploadFile: (id, blob) => wk('/f/' + enc(id), {
+    /* Archivos: audio y carátulas (bucket privado) */
+    uploadFile: (id, blob) => call('/f/' + enc(id), {
       method: 'PUT', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob,
     }),
-    /* URL temporal (6 h) para reproducir por streaming; el <audio> no puede mandar la cabecera de sesión */
-    async signedUrl(id) {
-      const r = await wk('/sign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
-      const j = await r.json();
-      if (!j.url) throw fail('No se pudo preparar la canción', 500);
-      return j.url;
-    },
-    removeFile: id => wk('/f/' + enc(id), { method: 'DELETE' }),
-    /* Carátulas: se guardan en Backblaze como "cov-<id>"; en Supabase solo queda la clave */
     uploadCover: async (id, dataUrl) => {
       const blob = await (await fetch(dataUrl)).blob();
-      await wk('/f/' + enc('cov-' + id), { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      await call('/f/' + enc('cov-' + id), { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
     },
+    removeFile: id => call('/f/' + enc(id), { method: 'DELETE' }),
+    /* Enlaces temporales (6 h) para reproducir por streaming o mostrar carátulas */
+    async signedUrl(id) {
+      const j = await (await call('/sign', post({ id }))).json();
+      if (!j.url) throw fail('No se pudo preparar el archivo', 500);
+      return j.url;
+    },
+    async signedUrls(ids) { return (await (await call('/sign-many', post({ ids }))).json()).urls || {}; },
   };
 })();
 
-/* ---- DB: lo que usa el resto de la app (misma interfaz de siempre) ---- */
+/* ---- DB: lo que usa el resto de la app (misma interfaz de siempre, ahora en memoria + nube) ---- */
 const DB = (() => {
-  const META = ['items', 'lists'];                 // lo que se sincroniza como datos
-  const SY = 'orpheus-synced', PQ = 'orpheus-pending';
-  const jget = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
-  const jset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-  const syncedSet = store => new Set(jget(SY, {})[store] || []);
-  const saveSynced = (store, set) => { const a = jget(SY, {}); a[store] = [...set]; jset(SY, a); };
-  const mark = (store, id, on) => { const s = syncedSet(store); on ? s.add(id) : s.delete(id); saveSynced(store, s); };
+  const META = ['items', 'lists'];
+  const mem = { items: new Map(), lists: new Map() };
+  let prefs = {}, etag = '';
+  let pend = [], seq = 0, timer = null, flushP = null, syncing = false, lastSync = 0, touched = new Set();
+  const urls = new Map();                              // enlaces de reproducción ya pedidos (solo en memoria)
 
-  let seq = 0, timer = null, flushP = null, syncing = false, lastSync = 0;
-
-  /* Cambios pendientes de subir (por ejemplo, hechos sin conexión) */
+  /* Cambios pendientes de subir */
   function queue(op, store, id) {
-    const q = jget(PQ, []).filter(x => !(x.store === store && x.id === id));
-    q.push({ op, store, id, n: Date.now() + '-' + (++seq) });
-    jset(PQ, q);
+    pend = pend.filter(x => op === 'prefs' ? x.op !== 'prefs' : !(x.store === store && x.id === id));
+    pend.push({ op, store, id, n: Date.now() + '-' + (++seq) });
+    if (store) touched.add(store + ':' + id);
     flushSoon();
   }
-  function flushSoon() { clearTimeout(timer); timer = setTimeout(() => flush().catch(() => {}), 400); }
+  function flushSoon() {
+    clearTimeout(timer);
+    timer = setTimeout(() => flush().catch(() => {}), pend.length && pend.every(x => x.op === 'prefs') ? 3000 : 400);
+  }
   function flush() {
     if (!flushP) flushP = doFlush().finally(() => { flushP = null; });
     return flushP;
   }
+  /* Sube todos los cambios pendientes de una sola vez */
   async function doFlush() {
-    if (!Cloud.hasSession()) return;
-    const q = jget(PQ, []), rest = [];
+    if (!Cloud.hasSession() || !pend.length) return;
+    const q = pend.slice();
+    const patch = { items: { put: [], del: [] }, lists: { put: [], del: [] } };
+    const rest = [], sent = [], files = [];
     for (const x of q) {
       try {
-        if (x.op === 'put') {
-          let v = await Local.get(x.store, x.id);
-          if (v) {
-            if (x.store === 'items' && v.cover && !v.coverKey) {   // primero el archivo en Backblaze, luego la fila
-              await Cloud.uploadCover(v.id, v.cover);
-              v = { ...v, coverKey: 'cov-' + v.id };
-              await Local.put(x.store, v);
-            }
-            const row = x.store === 'items' ? (({ cover, ...rest }) => rest)(v) : v;   // sin imagen en Supabase
-            await Cloud.putRow(x.store, x.id, row);
-            mark(x.store, x.id, true);
+        if (x.op === 'prefs') patch.prefs = { ...prefs };
+        else if (x.op === 'put') {
+          const v = mem[x.store].get(x.id);
+          if (!v) continue;                                        // ya no existe: nada que subir
+          if (x.store === 'items' && v.cover && !v.coverKey) {     // primero la imagen en Backblaze, luego la fila
+            await Cloud.uploadCover(v.id, v.cover);
+            v.coverKey = 'cov-' + v.id;
           }
+          patch[x.store].put.push(x.store === 'items' ? (({ cover, ...r }) => r)(v) : v);   // la imagen nunca va en la biblioteca
         } else {
-          await Cloud.delRow(x.store, x.id);
-          if (x.store === 'items') for (const k of [x.id, 'cov-' + x.id]) await Cloud.removeFile(k).catch(e => { if (e.status !== 404 && e.status !== 400) throw e; });
-          mark(x.store, x.id, false);
+          patch[x.store].del.push(x.id);
+          if (x.store === 'items') files.push(x.id, 'cov-' + x.id);
         }
+        sent.push(x);
       } catch (e) { rest.push(x); }
     }
-    const fresh = jget(PQ, []).filter(c => !q.some(y => y.n === c.n));          // encolado mientras se subía
-    const keep = rest.filter(r => !fresh.some(f => f.store === r.store && f.id === r.id));
-    jset(PQ, [...keep, ...fresh]);
+    if (sent.length) {
+      try {
+        await Cloud.pushPatch(patch);
+        for (const k of files) await Cloud.removeFile(k).catch(e => { if (e.status !== 404 && e.status !== 400) throw e; });
+      } catch (e) { rest.push(...sent); }
+    }
+    const fresh = pend.filter(c => !q.some(y => y.n === c.n));                 // encolado mientras se subía
+    const keepOld = rest.filter(r => !fresh.some(f => f.op === r.op && f.store === r.store && f.id === r.id));
+    pend = [...keepOld, ...fresh];
     if (fresh.length) flushSoon();
+    else if (rest.length) { setTimeout(flushSoon, 15000); if (!Cloud.hasSession()) setTimeout(() => runSync(true), 0); }   // reintento; si la sesión caducó, pide la contraseña
   }
 
-  /* Trae lo de la nube y deja la copia local igual */
+  /* Trae la biblioteca de la nube y deja la memoria igual. Devuelve false si no cambió nada */
   async function pull() {
-    const blocked = new Set(jget(PQ, []).map(x => x.store + ':' + x.id));
+    touched = new Set();
+    const lib = await Cloud.pullLibrary(etag);
+    if (lib.same) return false;
+    const busy = k => touched.has(k) || pend.some(x => x.store + ':' + x.id === k);   // cambios míos que aún no se han subido
     for (const store of META) {
-      const rows = await Cloud.pullRows(store);
+      const rows = Object.values(lib[store] || {});
       const inCloud = new Set(rows.map(r => r.id));
-      const local = await Local.all(store);
-      const synced = syncedSet(store);
       for (const r of rows) {
-        synced.add(r.id);
-        if (!blocked.has(store + ':' + r.id)) await Local.put(store, r.data);
-        if (store === 'items' && r.data && r.data.cover && !r.data.coverKey) queue('put', store, r.id);   // migración
+        if (busy(store + ':' + r.id)) continue;
+        const prev = mem[store].get(r.id);
+        mem[store].set(r.id, store === 'items' && prev && prev.cover && prev.coverKey === r.coverKey ? { ...r, cover: prev.cover } : r);
       }
-      for (const v of local) {
-        if (inCloud.has(v.id) || blocked.has(store + ':' + v.id)) continue;
-        if (synced.has(v.id)) {                                   // ya estaba en la nube y alguien la borró
-          await Local.del(store, v.id);
-          if (store === 'items') await Local.del('files', v.id);
-          synced.delete(v.id);
-        } else {                                                  // solo existe aquí: se sube (migra la biblioteca antigua)
-          try {
-            if (store === 'items') {
-              const f = await Local.get('files', v.id);
-              if (!f) { await Local.del('items', v.id); continue; }
-              await Cloud.uploadFile(v.id, f.blob);
-            }
-            await Cloud.putRow(store, v.id, v);
-            synced.add(v.id);
-          } catch (e) { console.warn('No se pudo subir', v.id, e); }
-        }
-      }
-      saveSynced(store, synced);
+      for (const id of [...mem[store].keys()]) if (!inCloud.has(id) && !busy(store + ':' + id)) mem[store].delete(id);   // se borró desde otro dispositivo
     }
-    /* El audio no se guarda en el dispositivo: se borran las copias locales de canciones que ya están en la nube */
-    const syncedItems = syncedSet('items');
-    for (const f of await Local.all('files')) if (syncedItems.has(f.id)) await Local.del('files', f.id);
+    if (!pend.some(x => x.op === 'prefs')) prefs = lib.prefs || {};
+    etag = lib.etag || '';
+    return true;
   }
-  /* 'ok' | 'busy' | 'fail' */
+  /* 'ok' (hay cambios) | 'same' | 'busy' | 'fail' */
   async function sync() {
     if (syncing) return 'busy';
     if (!Cloud.hasSession()) return 'fail';
     syncing = true;
-    try { await flush(); await pull(); lastSync = Date.now(); return 'ok'; }
+    try { await flush(); const changed = await pull(); lastSync = Date.now(); return changed ? 'ok' : 'same'; }
     catch (e) { console.warn('Sincronización fallida', e); return 'fail'; }
     finally { syncing = false; }
   }
 
+  async function signMany(ids, fresh) {
+    const out = {}, todo = [];
+    for (const id of ids) {
+      const c = urls.get(id);
+      if (c && !fresh && c.until > Date.now()) out[id] = c.url; else todo.push(id);
+    }
+    for (let i = 0; i < todo.length; i += 60) {
+      const got = await Cloud.signedUrls(todo.slice(i, i + 60));
+      for (const [id, url] of Object.entries(got)) { urls.set(id, { url, until: Date.now() + 5 * 3600e3 }); out[id] = url; }
+    }
+    return out;
+  }
+
   return {
-    init: () => Local.init(),
-    all: s => Local.all(s),
-    get: (s, k) => Local.get(s, k),
-    streamUrl: id => Cloud.signedUrl(id),              // reproducción por streaming desde la nube
+    load: async () => { await pull(); lastSync = Date.now(); },     // primera descarga (lanza error si falla)
+    all: async s => [...mem[s].values()],
+    get: async (s, k) => s === 'settings' ? prefs : mem[s].get(k),
+    async streamUrl(id, fresh = false) {
+      const c = urls.get(id);
+      if (c && !fresh && c.until > Date.now()) return c.url;
+      const url = await Cloud.signedUrl(id);
+      urls.set(id, { url, until: Date.now() + 5 * 3600e3 });
+      return url;
+    },
+    streamUrls: (ids, fresh = false) => signMany(ids, fresh),
+    warm: ids => signMany(ids.filter(Boolean), false).catch(() => {}),   // deja listos los enlaces de las siguientes canciones
     async put(s, v) {
-      if (s === 'files') { await Cloud.uploadFile(v.id, v.blob); return; }   // el audio va directo a la nube, no se guarda aquí
-      await Local.put(s, v);
-      if (META.includes(s)) queue('put', s, v.id);
+      if (s === 'files') { await Cloud.uploadFile(v.id, v.blob); return; }   // el audio va directo a la nube
+      if (s === 'settings') { const { key, ...rest } = v; prefs = { ...prefs, ...rest }; queue('prefs'); return; }
+      mem[s].set(v.id, v); queue('put', s, v.id);
     },
     async del(s, k) {
-      await Local.del(s, k);
-      if (META.includes(s)) queue('del', s, k);
+      if (s === 'files') return;                       // el archivo se borra de la nube junto con la canción
+      mem[s].delete(k); queue('del', s, k);
     },
     sync,
     lastSync: () => lastSync,
-    pending: () => jget(PQ, []).length,
-    async wipe() {
-      for (const s of ['items', 'files', 'lists', 'settings']) await Local.clear(s);
-      try { localStorage.removeItem(SY); localStorage.removeItem(PQ); } catch (e) {}
-    },
+    pending: () => pend.length,
   };
 })();
 
@@ -559,6 +478,7 @@ async function playId(id) {
   state.currentId = id; triedData = false;
   updateNowPlaying(); markPlaying(); setMediaSession(item); markQueue();
   await loadSource(url);
+  DB.warm(state.order.slice(state.pos + 1, state.pos + 3));
 }
 function step(dir, auto = false) {
   if (!state.order.length) return;
@@ -607,7 +527,7 @@ function setMediaSession(item) {
   } catch (e) {}
 }
 function savePrefs() {
-  DB.put('settings', { key: 'prefs', volume: audio.volume, shuffle: state.shuffle, repeat: state.repeat }).catch(() => {});
+  DB.put('settings', { key: 'prefs', volume: audio.volume, shuffle: state.shuffle, repeat: state.repeat, head: $('#head').classList.contains('collapsed') }).catch(() => {});
 }
 
 /* ========================== 7. LIBRARY ============================= */
@@ -762,33 +682,60 @@ async function removeFromList(itemId) {
 
 /* ============================== 8. UI ============================== */
 const PLACEHOLDER_VARIANTS = 4;   // debe coincidir con las variantes .ph[data-v] del CSS
-/* Carátula: copia local (data URL) o URL firmada de Backblaze (dura 6 h; se renueva a las 5 h) */
-const coverCache = new Map(), coverPending = new Set();
-let coverTimer = null;
+/* Carátulas: se piden a Backblaze solo cuando aparecen en pantalla y se guardan SOLO en la memoria de la pestaña
+   (no se guarda nada en el dispositivo). Mientras llegan se ve la letra de colores. */
+const coverMem = new Map();             // coverKey -> blob: URL (memoria de la pestaña)
+const coverWait = new Set(), coverBusy = new Set();
+let coverBatch = null;
 function coverSrc(it) {
   if (!it) return null;
-  if (it.cover) return it.cover;
-  if (!it.coverKey) return null;
-  const c = coverCache.get(it.id);
-  if (c && Date.now() - c.t < 5 * 3600e3) return c.url;
-  if (!coverPending.has(it.id)) {
-    coverPending.add(it.id);
-    DB.streamUrl(it.coverKey)
-      .then(url => { coverCache.set(it.id, { url, t: Date.now() }); scheduleCoverRefresh(); })
-      .catch(() => {})
-      .finally(() => coverPending.delete(it.id));
-  }
-  return null;
+  if (it.cover) return it.cover;                        // imagen recién añadida (aún en memoria)
+  return it.coverKey ? (coverMem.get(it.coverKey) || null) : null;
 }
-function scheduleCoverRefresh() {
-  clearTimeout(coverTimer);
-  coverTimer = setTimeout(() => { renderRows(); updateNowPlaying(); if (state.expanded) renderQueue(); }, 120);
+function wantCover(id) {
+  const it = state.items.get(id);
+  if (!it || !it.coverKey || it.cover || coverMem.has(it.coverKey) || coverBusy.has(id)) return;
+  coverWait.add(id);
+  coverBatch ||= setTimeout(fetchCovers, 40);
 }
+async function fetchCovers() {
+  coverBatch = null;
+  const ids = [...coverWait]; coverWait.clear();
+  ids.forEach(id => coverBusy.add(id));
+  const keyOf = id => state.items.get(id)?.coverKey;
+  let urls = {};
+  try { urls = await DB.streamUrls([...new Set(ids.map(keyOf).filter(Boolean))]); } catch (e) { /* sin conexión: se reintenta al volver a dibujar */ }
+  await Promise.all(ids.map(async id => {
+    try {
+      const k = keyOf(id), u = urls[k];
+      if (!u) return;
+      const r = await fetch(u, { cache: 'no-store' });
+      if (!r.ok) return;
+      coverMem.set(k, URL.createObjectURL(await r.blob()));
+      paintCover(id);
+    } catch (e) { /* se reintenta la próxima vez que aparezca */ } finally { coverBusy.delete(id); }
+  }));
+}
+function paintCover(id) {
+  const it = state.items.get(id), src = coverSrc(it);
+  if (!src) return;
+  $$(`[data-cv="${CSS.escape(id)}"]`).forEach(el => { const img = new Image(); img.alt = ''; img.decoding = 'async'; img.src = src; el.replaceWith(img); });
+  if (state.currentId === id) setMediaSession(it);
+}
+const coverIO = 'IntersectionObserver' in window
+  ? new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { coverIO.unobserve(e.target); wantCover(e.target.dataset.cv); } }, { rootMargin: '300px' })
+  : null;
+function watchCovers() {
+  $$('[data-cv]:not([data-cvo])').forEach(el => { el.dataset.cvo = '1'; coverIO ? coverIO.observe(el) : wantCover(el.dataset.cv); });
+}
+let watchFrame = 0;
+new MutationObserver(() => { if (!watchFrame) watchFrame = requestAnimationFrame(() => { watchFrame = 0; watchCovers(); }); })
+  .observe(document.documentElement, { childList: true, subtree: true });
 function coverHTML(it) {
   const src = coverSrc(it);
   return src
     ? `<img src="${src}" alt="" loading="lazy" decoding="async">`
-    : `<div class="ph" data-v="${hash(it.id) % PLACEHOLDER_VARIANTS}">${esc((it.title || '?').trim().charAt(0).toUpperCase())}</div>`;
+    : `<div class="ph" data-v="${hash(it.id) % PLACEHOLDER_VARIANTS}"${it.coverKey ? ` data-cv="${esc(it.id)}"` : ''}>${esc((it.title || '?').trim().charAt(0).toUpperCase())}</div>`;
 }
 const icon = (name, extra = '') => `<svg class="i" ${extra}><use href="#i-${name}"/></svg>`;
 
@@ -961,7 +908,7 @@ function rowHTML(it) {
 }
 
 const albumHTML = a => `<button class="album" type="button" data-album="${esc(a.key)}">
-    <div class="alb-cover">${coverSrc(a.coverItem) ? `<img src="${coverSrc(a.coverItem)}" alt="" loading="lazy" decoding="async">` : `<div class="ph" data-v="${hash(a.key) % PLACEHOLDER_VARIANTS}">${esc(a.name.charAt(0).toUpperCase())}</div>`}</div>
+    <div class="alb-cover">${coverSrc(a.coverItem) ? `<img src="${coverSrc(a.coverItem)}" alt="" loading="lazy" decoding="async">` : `<div class="ph" data-v="${hash(a.key) % PLACEHOLDER_VARIANTS}"${a.coverItem && a.coverItem.coverKey ? ` data-cv="${esc(a.coverItem.id)}"` : ''}>${esc(a.name.charAt(0).toUpperCase())}</div>`}</div>
     <div class="alb-name">${esc(a.name)}</div>
     <div class="alb-sub">${esc(a.artist || 'Sin autor')} · ${a.ids.length}</div>
   </button>`;
@@ -1207,7 +1154,7 @@ function setHeadCollapsed(on, save = true) {
   const b = $('#headToggle');
   b.setAttribute('aria-expanded', String(!on));
   b.setAttribute('aria-label', on ? 'Mostrar barra superior' : 'Ocultar barra superior');
-  if (save) { try { localStorage.setItem('orpheus-head', on ? '1' : '0'); } catch (e) {} }
+  if (save) savePrefs();
 }
 
 /* ============================ 9. EVENTS ============================ */
@@ -1313,7 +1260,7 @@ function bindEvents() {
     if (!triedData) {                          // un reintento con una URL nueva (por si la anterior caducó)
       triedData = true;
       const id = state.currentId;
-      try { const u = await DB.streamUrl(id); if (state.currentId === id) { await loadSource(u); return; } } catch (e) {}
+      try { const u = await DB.streamUrl(id, true); if (state.currentId === id) { await loadSource(u); return; } } catch (e) {}
     }
     const it = state.items.get(state.currentId);
     toast(`No se puede abrir «${it ? it.title : 'el archivo'}»`);
@@ -1367,78 +1314,87 @@ async function loadFromDB() {
 /* Pantalla de entrada: se muestra una sola vez por dispositivo */
 function showLogin() {
   return new Promise(res => {
-    const dlg = $('#login'), form = $('#loginForm'), em = $('#loginEmail'), pw = $('#loginPass'), err = $('#loginErr'), btn = $('#loginOk');
+    const dlg = $('#login'), form = $('#loginForm'), pw = $('#loginPass'), err = $('#loginErr'), btn = $('#loginOk');
     dlg.oncancel = e => e.preventDefault();          // no se puede cerrar sin entrar
     form.onsubmit = async e => {
       e.preventDefault();
       err.hidden = true; btn.disabled = true; btn.textContent = 'Entrando…';
       try {
-        await Cloud.signIn(em.value.trim(), pw.value);
+        await Cloud.signIn(pw.value);
         pw.value = ''; dlg.close(); res();
       } catch (ex) {
         err.textContent = !ex.status ? 'Sin conexión. Inténtalo de nuevo.'
-          : ex.status === 400 ? 'Correo o contraseña incorrectos.' : ex.message;
-        err.hidden = false;
+          : ex.status === 401 ? 'Contraseña incorrecta.' : ex.message;
+        err.hidden = false; pw.select();
       } finally { btn.disabled = false; btn.textContent = 'Entrar'; }
     };
     if (!dlg.open) dlg.showModal();
-    em.focus();
+    pw.focus();
   });
 }
 
 async function runSync(silent) {
-  if (!silent) toast('Sincronizando…', 0);
   const r = await DB.sync();
-  if (r === 'busy') return;
-  if (!Cloud.hasSession()) { $('#toast').hidden = true; await showLogin(); return runSync(silent); }
-  if (r === 'ok') {
-    await loadFromDB(); renderNav(); renderMain();
-    if (!silent) $('#toast').hidden = true;
-  } else if (!silent) toast('Sin conexión: se muestra la copia guardada en este dispositivo', 4000);
+  if (r === 'busy' || r === 'same') return;
+  if (!Cloud.hasSession()) { await showLogin(); return runSync(silent); }
+  if (r === 'ok') { await loadFromDB(); renderNav(); renderMain(); }
+  else if (!silent) toast('Sin conexión: los cambios se subirán cuando vuelva', 4000);
 }
 
 async function logout() {
   const n = DB.pending();
   const ok = await ask({
     title: 'Cerrar sesión',
-    text: 'Se quitará de este dispositivo la copia de tu biblioteca. Tus canciones siguen guardadas en la nube.' +
-      (n ? ` Ojo: hay ${n} cambio${n === 1 ? '' : 's'} sin subir que se perderían.` : ''),
+    text: 'Tendrás que volver a escribir la contraseña. Tu biblioteca sigue guardada en la nube.' +
+      (n ? ` Ojo: hay ${n} cambio${n === 1 ? '' : 's'} sin guardar que se perderían.` : ''),
     ok: 'Cerrar sesión',
   });
   if (!ok) return;
   stopPlayback();
-  await DB.wipe();
   Cloud.signOut();
   location.reload();
 }
 
+/* Restos de versiones anteriores (copias en el navegador): se borran para que no quede nada en el dispositivo */
+function cleanupLegacy() {
+  try { for (const k of ['orpheus-synced', 'orpheus-synced2', 'orpheus-pending', 'orpheus-pending2', 'orpheus-etag', 'orpheus-session', 'orpheus-head']) localStorage.removeItem(k); } catch (e) {}
+  if (!CONFIG.rememberLogin) { try { localStorage.removeItem('orpheus-token'); } catch (e) {} }
+  try { if (window.indexedDB) indexedDB.deleteDatabase('qurupeco-db'); } catch (e) {}
+}
+
 /* ============================ 11. INIT ============================= */
 (async function init() {
-  const persistent = await DB.init();
+  cleanupLegacy();
 
-  /* 1. Sesión: si no hay (o ya no vale), se pide entrar */
+  /* 1. Contraseña (una vez por pestaña) */
   if (!Cloud.hasSession()) await showLogin();
-  else { try { await Cloud.token(); } catch (e) { if (e.status) await showLogin(); /* sin status = sin conexión: se usa la copia local */ } }
 
-  /* 2. Se muestra al instante lo que ya hay en este dispositivo */
+  /* 2. Descargar la biblioteca */
+  toast('Cargando tu biblioteca…', 0);
+  for (;;) {
+    try { await DB.load(); break; }
+    catch (e) {
+      if (e.status === 401 || e.status === 403) { $('#toast').hidden = true; await showLogin(); toast('Cargando tu biblioteca…', 0); continue; }
+      toast('No se pudo conectar. Reintentando…', 0);
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
+  $('#toast').hidden = true;
+
   await loadFromDB();
   const prefs = await DB.get('settings', 'prefs');
   audio.volume = prefs?.volume ?? CONFIG.defaultVolume;
   state.shuffle = !!prefs?.shuffle;
   state.repeat = prefs?.repeat || 'off';
-
-  try { setHeadCollapsed(localStorage.getItem('orpheus-head') === '1', false); } catch (e) {}
+  setHeadCollapsed(!!prefs?.head, false);
   bindEvents();
   renderNav(); renderMain();
   updateNowPlaying(); updateModes(); updateVolume(); updateTimes();
 
-  if (!persistent) toast('El guardado local no está disponible: se usará solo la nube mientras la página esté abierta', 6000);
-  else if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-
-  /* 3. Se sincroniza con la nube ahora, al volver la conexión y al volver a la pestaña */
+  /* 3. Mantenerse al día con otros dispositivos: al volver la conexión y al volver a la pestaña */
   addEventListener('online', () => runSync(true));
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && Date.now() - DB.lastSync() > 60000) runSync(true);
   });
-  runSync(false);
+  addEventListener('beforeunload', e => { if (DB.pending()) { e.preventDefault(); e.returnValue = ''; } });   // avisa si hay cambios sin subir
 })();
