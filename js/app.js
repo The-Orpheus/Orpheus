@@ -25,6 +25,7 @@ const CONFIG = {
   defaultVolume: 0.8,
   maxFileMB: 50,               // límite por archivo del almacenamiento gratuito
   storageLimitGB: 10,          // cupo gratuito de Backblaze (para el círculo de espacio)
+  loginPassword: '088808',     // contraseña de la ventana de acceso (debe coincidir con ACCESS_PASSWORD en worker/worker.js)
   /* Worker de Cloudflare: es el único servidor (inicio de sesión, biblioteca y archivos en Backblaze B2) */
   workerUrl: 'https://orpheus-audio.frozxd162.workers.dev',
 };
@@ -95,7 +96,13 @@ const Cloud = (() => {
 
   return {
     hasSession: () => !!session,
-    signIn: async password => { const r = await call('/login', post({ password }), false); save(await r.json()); },
+    signIn: async password => {
+      const r = await call('/login', post({ password }), false);
+      let data;
+      try { data = await r.json(); } catch (e) { throw fail('El Worker no devolvió una sesión válida', 500); }
+      if (!data || !data.token) throw fail('El Worker no devolvió una sesión válida', 500);
+      save(data);
+    },
     signOut: () => save(null),
 
     /* Biblioteca (títulos, listas, favoritos, ajustes): un archivo JSON en Backblaze */
@@ -108,8 +115,22 @@ const Cloud = (() => {
     pushPatch: patch => call('/library/patch', post(patch)),
 
     /* Archivos: audio y carátulas (bucket privado) */
-    uploadFile: (id, blob) => call('/f/' + enc(id), {
-      method: 'PUT', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob,
+    uploadFile: (id, blob, onProgress) => new Promise((resolve, reject) => {
+      if (!session) return reject(fail('Sin sesión', 401));
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', W + '/f/' + enc(id));
+      xhr.setRequestHeader('Authorization', 'Bearer ' + session.token);
+      xhr.setRequestHeader('Content-Type', blob.type || 'application/octet-stream');
+      xhr.upload.onprogress = e => { if (onProgress) onProgress(e.loaded, e.lengthComputable ? e.total : blob.size); };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) return resolve();
+        let m = ''; try { const j = JSON.parse(xhr.responseText); m = j.error || j.message || ''; } catch (e) {}
+        if (xhr.status === 401) save(null);
+        reject(fail(m || `Error ${xhr.status}`, xhr.status));
+      };
+      xhr.onerror = () => reject(fail('Sin conexión', 0));
+      xhr.onabort = () => reject(fail('Subida cancelada', 0));
+      xhr.send(blob);
     }),
     uploadCover: async (id, dataUrl) => {
       const blob = await (await fetch(dataUrl)).blob();
@@ -243,7 +264,7 @@ const DB = (() => {
     streamUrls: (ids, fresh = false) => signMany(ids, fresh),
     warm: ids => signMany(ids.filter(Boolean), false).catch(() => {}),   // deja listos los enlaces de las siguientes canciones
     async put(s, v) {
-      if (s === 'files') { await Cloud.uploadFile(v.id, v.blob); return; }   // el audio va directo a la nube
+      if (s === 'files') { await Cloud.uploadFile(v.id, v.blob, v.onProgress); return; }   // el audio va directo a la nube
       if (s === 'settings') { const { key, ...rest } = v; prefs = { ...prefs, ...rest }; queue('prefs'); return; }
       mem[s].set(v.id, v); queue('put', s, v.id);
     },
@@ -584,42 +605,149 @@ function getDuration(blob) {
   });
 }
 
+let importRunning = false;
+function fmtGB(bytes) {
+  const gb = Math.max(0, bytes || 0) / 1e9;
+  return `${gb.toFixed(gb >= 1 ? 2 : 3)} GB`;
+}
+function fmtEta(sec) {
+  if (!isFinite(sec) || sec < 0) return '—';
+  sec = Math.ceil(sec);
+  if (sec < 60) return `${sec} s`;
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return `${m} min ${pad(s)} s`;
+  const h = Math.floor(m / 60), mm = m % 60;
+  return `${h} h ${pad(mm)} min`;
+}
+
 async function importFiles(fileList) {
+  if (importRunning) { toast('Ya se están añadiendo archivos. Espera a que termine.'); return; }
   const files = [...fileList].filter(f => /^audio\//.test(f.type) || /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|weba)$/i.test(f.name));
   if (!files.length) { toast('Esos archivos no se pueden añadir'); return; }
+  importRunning = true;
+
+  const maxB = CONFIG.maxFileMB * 1024 * 1024;
   const known = new Set([...state.items.values()].map(i => i.sig));
   let ok = 0, dup = 0, fail = 0, lastErr = '';
-  const maxB = CONFIG.maxFileMB * 1024 * 1024;
-  for (let n = 0; n < files.length; n++) {
-    const f = files[n];
-    toast(`Añadiendo ${n + 1} de ${files.length}…`, 0);
-    const sig = `${f.name}|${f.size}|${f.lastModified}`;
-    if (known.has(sig)) { dup++; continue; }
-    if (f.size > maxB) { fail++; lastErr = `máx. ${CONFIG.maxFileMB} MB por archivo`; continue; }
-    try {
-      const meta = await Tags.read(f);
-      const blob = new Blob([f], { type: mimeFor(f.name, f.type) });
-      const duration = await getDuration(blob);
-      const base = f.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ').trim();
-      if (!meta.title) {
-        const m = base.match(/^(.+?)\s+-\s+(.+)$/);
-        if (m && !meta.artist) { meta.artist = m[1].trim(); meta.title = m[2].trim(); } else meta.title = base;
+  const entries = files.map(f => {
+    const e = { file: f, sig: `${f.name}|${f.size}|${f.lastModified}`, size: f.size, skip: false, cls: 'queued', text: 'En cola', ref: null };
+    if (known.has(e.sig)) { e.skip = true; e.cls = 'dup'; e.text = 'Ya estaba'; dup++; }
+    else if (f.size > maxB) { e.skip = true; e.cls = 'error'; e.text = `Supera ${CONFIG.maxFileMB} MB`; fail++; lastErr = `máx. ${CONFIG.maxFileMB} MB por archivo`; }
+    else known.add(e.sig);
+    return e;
+  });
+  const planned = entries.filter(e => !e.skip);
+  const totalBytes = planned.reduce((s, e) => s + e.size, 0);
+
+  /* --- Panel de progreso de la importación --- */
+  const dlg = $('#importDlg'), listEl = $('#impList'), fillEl = $('#impFill'), barEl = $('#impBar');
+  const pctEl = $('#impPct'), sumEl = $('#impSummary'), bytesEl = $('#impBytes'), leftEl = $('#impLeft'), etaEl = $('#impEta'), closeBtn = $('#impClose');
+  $('#impTitle').textContent = 'Añadiendo archivos';
+  listEl.innerHTML = '';
+  entries.forEach(e => {
+    const el = document.createElement('div');
+    el.className = 'imp-row ' + e.cls;
+    el.setAttribute('role', 'listitem');
+    const nm = document.createElement('span'); nm.className = 'imp-name'; nm.textContent = e.file.name; nm.title = e.file.name;
+    const sz = document.createElement('span'); sz.className = 'imp-size'; sz.textContent = fmtGB(e.size);
+    const st = document.createElement('span'); st.className = 'imp-status'; st.textContent = e.text; st.title = e.text;
+    el.append(nm, sz, st);
+    listEl.append(el);
+    e.ref = { el, st };
+  });
+  listEl.scrollTop = 0;
+  dlg.oncancel = ev => { if (importRunning) ev.preventDefault(); };
+  closeBtn.disabled = true;
+  closeBtn.onclick = () => dlg.close();
+  if (!dlg.open) dlg.showModal();
+
+  const setRow = (e, cls, text) => {
+    e.ref.el.className = 'imp-row ' + cls;
+    e.ref.st.textContent = text; e.ref.st.title = text;
+  };
+  let finished = entries.filter(e => e.skip).length;
+  let processed = 0, currentLoaded = 0;
+  const startedAt = performance.now();
+  const renderProgress = () => {
+    const cur = Math.min(totalBytes, processed + currentLoaded);
+    const pct = totalBytes ? Math.min(100, (cur / totalBytes) * 100) : (finished >= entries.length ? 100 : 0);
+    const pctRound = Math.round(pct);
+    pctEl.textContent = pctRound + '%';
+    fillEl.style.width = pct.toFixed(1) + '%';
+    barEl.setAttribute('aria-valuenow', String(pctRound));
+    barEl.setAttribute('aria-valuetext', pctRound + '%');
+    bytesEl.textContent = `${fmtGB(cur)} de ${fmtGB(totalBytes)}`;
+    leftEl.textContent = `faltan ${fmtGB(Math.max(0, totalBytes - cur))}`;
+    sumEl.textContent = `${finished} de ${entries.length} archivos`;
+    const elapsed = Math.max(0, (performance.now() - startedAt) / 1000);
+    if (finished >= entries.length) etaEl.textContent = totalBytes ? `Tiempo total: ${fmtEta(elapsed)}` : 'Nada que subir';
+    else if (cur <= 0) etaEl.textContent = 'Tiempo restante aprox.: calculando…';
+    else {
+      const speed = cur / Math.max(elapsed, 0.001);
+      etaEl.textContent = `Tiempo restante aprox.: ${fmtEta((totalBytes - cur) / speed)}`;
+    }
+  };
+  renderProgress();
+  const progressTimer = setInterval(renderProgress, 500);
+
+  let summary = '';
+  try {
+    for (const e of planned) {
+      const f = e.file;
+      currentLoaded = 0;
+      setRow(e, 'reading', 'Leyendo datos…');
+      try {
+        const meta = await Tags.read(f);
+        const blob = new Blob([f], { type: mimeFor(f.name, f.type) });
+        const duration = await getDuration(blob);
+        const base = f.name.replace(/\.[^.]+$/, '').replace(/_/g, ' ').trim();
+        if (!meta.title) {
+          const m = base.match(/^(.+?)\s+-\s+(.+)$/);
+          if (m && !meta.artist) { meta.artist = m[1].trim(); meta.title = m[2].trim(); } else meta.title = base;
+        }
+        const item = { id: uid(), title: meta.title, artist: meta.artist, album: meta.album, track: meta.track || 0, duration, cover: meta.cover, fav: false, added: Date.now() + ok, size: f.size, sig: e.sig };
+        setRow(e, 'uploading', 'Subiendo…');
+        await DB.put('files', {
+          id: item.id, blob,
+          onProgress: loaded => {
+            currentLoaded = Math.min(f.size, loaded);
+            const p = f.size ? Math.min(100, Math.round((currentLoaded / f.size) * 100)) : 0;
+            setRow(e, 'uploading', p >= 100 ? 'Guardando…' : `Subiendo ${p}%`);
+            renderProgress();
+          },
+        });
+        await DB.put('items', item);
+        state.items.set(item.id, item);
+        setRow(e, 'done', 'Añadido');
+        ok++;
+        if (ok % 4 === 0) { renderNav(); renderMain(); }
+      } catch (err) {
+        fail++; lastErr = err.message || String(err);
+        setRow(e, 'error', `Error: ${lastErr.length > 70 ? lastErr.slice(0, 70) + '…' : lastErr}`);
+        console.error(err);
+      } finally {
+        processed += f.size;
+        currentLoaded = 0;
+        finished++;
+        renderProgress();
       }
-      const item = { id: uid(), title: meta.title, artist: meta.artist, album: meta.album, track: meta.track || 0, duration, cover: meta.cover, fav: false, added: Date.now() + n, size: f.size, sig };
-      await DB.put('files', { id: item.id, blob });
-      await DB.put('items', item);
-      state.items.set(item.id, item);
-      known.add(sig);
-      ok++;
-      if (ok % 4 === 0) { renderNav(); renderMain(); }
-    } catch (e) { fail++; lastErr = e.message || ''; console.error(e); }
+    }
+  } finally {
+    clearInterval(progressTimer);
+    renderProgress();
+    importRunning = false;
+    closeBtn.disabled = false;
+    $('#impTitle').textContent = 'Importación terminada';
+    const parts = [];
+    if (ok) parts.push(`${ok} ${ok === 1 ? 'añadido' : 'añadidos'}`);
+    if (dup) parts.push(`${dup} ya ${dup === 1 ? 'estaba' : 'estaban'}`);
+    if (fail) parts.push(`${fail} con error${lastErr ? ' (' + lastErr.slice(0, 80) + ')' : ''}`);
+    summary = parts.join(', ');
+    sumEl.textContent = summary || 'Sin cambios';
+    sumEl.title = summary;
   }
   renderNav(); renderMain();
-  const parts = [];
-  if (ok) parts.push(`${ok} ${ok === 1 ? 'añadido' : 'añadidos'}`);
-  if (dup) parts.push(`${dup} ya ${dup === 1 ? 'estaba' : 'estaban'}`);
-  if (fail) parts.push(`${fail} con error${lastErr ? ' (' + lastErr.slice(0, 80) + ')' : ''}`);
-  toast(parts.join(', '), fail ? 6000 : 2800);
+  toast(summary || 'Sin cambios', fail ? 6000 : 2800);
 }
 
 async function toggleFav(id) {
@@ -1320,11 +1448,17 @@ function showLogin() {
       e.preventDefault();
       err.hidden = true; btn.disabled = true; btn.textContent = 'Entrando…';
       try {
+        /* Comprobación local: evita enviar contraseñas incorrectas al Worker (y que cuenten para el bloqueo). */
+        if (pw.value !== CONFIG.loginPassword) { const e = new Error('Contraseña incorrecta.'); e.status = 401; throw e; }
         await Cloud.signIn(pw.value);
         pw.value = ''; dlg.close(); res();
       } catch (ex) {
-        err.textContent = !ex.status ? 'Sin conexión. Inténtalo de nuevo.'
-          : ex.status === 401 ? 'Contraseña incorrecta.' : ex.message;
+        const msg = String(ex.message || '');
+        if (!ex.status) err.textContent = 'Sin conexión. Inténtalo de nuevo.';
+        else if (ex.status === 401 && /falta iniciar sesi/i.test(msg))
+          err.textContent = 'El Worker de Cloudflare está desactualizado. Vuelve a desplegar worker/worker.js.';
+        else if (ex.status === 401) err.textContent = 'Contraseña incorrecta.';
+        else err.textContent = msg;
         err.hidden = false; pw.select();
       } finally { btn.disabled = false; btn.textContent = 'Entrar'; }
     };
