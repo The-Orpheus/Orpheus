@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Orpheus · Copiar la biblioteca de Supabase a Backblaze (uso único)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; --bg:#14110f; --fg:#f3ece4; --mut:#a89e92; --card:#1f1b18; --acc:#e8a33d; --ok:#6bc28a; --bad:#f06a5a; --line:#3a332d; }
+  @media (prefers-color-scheme: light) { :root { --bg:#faf6f0; --fg:#1d1915; --mut:#6e655b; --card:#fff; --acc:#b86e00; --ok:#1f8a4c; --bad:#c0392b; --line:#e4dccf; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); padding:24px 16px; }
+  main { max-width:640px; margin:0 auto; }
+  h1 { font-size:1.4rem; margin:0 0 4px; }
+  p { color:var(--mut); margin:6px 0 14px; }
+  .card { background:var(--card); border-radius:14px; padding:18px; margin:14px 0; }
+  label { display:block; font-size:.85rem; font-weight:600; color:var(--mut); margin:12px 0 4px; }
+  input { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--fg); font:inherit; }
+  button { font:inherit; font-weight:600; border:0; border-radius:10px; padding:11px 18px; background:var(--acc); color:#1b1206; cursor:pointer; margin-top:16px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .bar { height:10px; background:rgba(128,128,128,.25); border-radius:99px; overflow:hidden; margin:14px 0 6px; }
+  .bar > i { display:block; height:100%; width:0; background:var(--acc); transition:width .2s; }
+  .log { font-size:.92rem; line-height:1.6; }
+  .log div { margin:2px 0; } .ok { color:var(--ok); } .bad { color:var(--bad); } .mut { color:var(--mut); }
+  #errs { font-size:.85rem; color:var(--bad); max-height:200px; overflow:auto; white-space:pre-wrap; margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pasar tu biblioteca de Supabase a Backblaze</h1>
+  <p>Copia tus canciones (títulos, artistas, álbumes, favoritos, listas y carátulas) al nuevo sistema. <b>No borra nada</b> de Supabase y puedes repetirlo las veces que quieras.</p>
+
+  <p><b>Herramienta de uso único.</b> Solo hace falta si todavía tienes tu biblioteca en Supabase. Cuando termines, borra este archivo.</p>
+
+  <div class="card" id="form">
+    <label for="pw">Contraseña de Orpheus (la nueva, la de <code>APP_PASSWORD</code> en Cloudflare)</label>
+    <input id="pw" type="password" autocomplete="current-password">
+    <label for="sbEmail">Correo del usuario de Supabase</label>
+    <input id="sbEmail" type="email" autocomplete="username">
+    <label for="sbPass">Contraseña del usuario de Supabase</label>
+    <input id="sbPass" type="password" autocomplete="off">
+    <button id="go" type="button">Empezar a copiar</button>
+    <p style="margin-top:14px;font-size:.85rem">Esta herramienta no guarda nada en este dispositivo.</p>
+  </div>
+
+  <div class="card" id="panel" hidden>
+    <div class="bar"><i id="fill"></i></div>
+    <div class="log" id="log"></div>
+    <div id="errs" hidden></div>
+  </div>
+</main>
+
+<script>
+/* ===== Ajustes (los mismos que usaba la página) ===== */
+const SUPABASE_URL = 'https://phhlkybgxezcymixajnj.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_mir-9ntK2ZBXFsgbuqvGqA_eyyTCeGv';
+const WORKER = 'https://orpheus-audio.frozxd162.workers.dev';
+
+const $ = id => document.getElementById(id);
+const enc = encodeURIComponent;
+const log = (txt, cls = '') => { const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = txt; $('log').appendChild(d); return d; };
+const progress = p => { $('fill').style.width = Math.max(0, Math.min(100, p)) + '%'; };
+const errs = [];
+const addErr = msg => { errs.push('· ' + msg); $('errs').hidden = false; $('errs').textContent = errs.join('\n'); };
+let token = '';
+
+async function wk(path, opts = {}) {
+  const r = await fetch(WORKER + path, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  if (!r.ok) { let m = ''; try { m = (await r.json()).error; } catch (e) {} const e = new Error(m || 'El Worker respondió ' + r.status); e.status = r.status; throw e; }
+  return r;
+}
+async function sbLogin(email, password) {
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+    method: 'POST', headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(r.status === 400 ? 'Correo o contraseña de Supabase incorrectos' : (j.msg || j.message || 'Error ' + r.status));
+  return j;
+}
+async function sbRows(access, store) {
+  const out = [];
+  for (let off = 0; ; off += 1000) {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/orpheus_data?select=id,data&store=eq.${store}&order=id&limit=1000&offset=${off}`, {
+      headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + access },
+    });
+    if (!r.ok) throw new Error('No se pudieron leer los datos de Supabase (' + r.status + ')');
+    const rows = await r.json(); out.push(...rows);
+    if (rows.length < 1000) break;
+  }
+  return out;
+}
+async function pool(items, n, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; await fn(items[k], k); } }));
+}
+
+async function run() {
+  const go = $('go'); go.disabled = true; go.textContent = 'Copiando…';
+  $('panel').hidden = false; $('log').textContent = ''; errs.length = 0; $('errs').hidden = true; progress(0);
+  try {
+    /* 1. Entrar al Worker (y dejar la sesión lista para la página) */
+    log('Entrando a Orpheus…');
+    const r = await fetch(WORKER + '/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('pw').value }) });
+    const sess = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(r.status === 401 ? 'La contraseña de Orpheus no es correcta' : (sess.error || 'El Worker respondió ' + r.status));
+    token = sess.token;
+
+    /* 2. Leer todo de Supabase */
+    log('Leyendo tu biblioteca de Supabase…');
+    const sb = await sbLogin($('sbEmail').value.trim(), $('sbPass').value);
+    const [items, lists] = [await sbRows(sb.access_token, 'items'), await sbRows(sb.access_token, 'lists')];
+    log(`Encontradas ${items.length} canciones y ${lists.length} listas.`, 'ok');
+    if (!items.length) throw new Error('No hay canciones en Supabase para copiar');
+    log(`Tu User UID de Supabase es ${sb.user.id}. En Cloudflare, ALLOWED_USER_ID debe ser exactamente ese valor.`, 'mut');
+
+    /* 3. Carátulas que aún viven dentro de la fila: pasan a Backblaze */
+    const withCover = items.filter(r => r.data && r.data.cover && !r.data.coverKey);
+    if (withCover.length) {
+      const d = log(`Moviendo ${withCover.length} carátulas a Backblaze…`);
+      let done = 0;
+      await pool(withCover, 3, async row => {
+        try {
+          const blob = await (await fetch(row.data.cover)).blob();
+          await wk('/f/' + enc('cov-' + row.id), { method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+          row.data.coverKey = 'cov-' + row.id;
+        } catch (e) { addErr(`carátula de «${row.data.title || row.id}»: ${e.message}`); }
+        delete row.data.cover;
+        d.textContent = `Moviendo carátulas a Backblaze… ${++done}/${withCover.length}`;
+        progress(10 * done / withCover.length);
+      });
+    }
+    for (const row of items) if (row.data) delete row.data.cover;     // la imagen nunca va dentro de la biblioteca
+
+    /* 4. Guardar la biblioteca en Backblaze (por tandas) */
+    const d2 = log('Guardando la biblioteca en Backblaze…');
+    const rows = items.map(r => r.data).filter(Boolean), ls = lists.map(r => r.data).filter(Boolean);
+    const batches = [];
+    for (let i = 0; i < rows.length; i += 80) batches.push({ items: { put: rows.slice(i, i + 80), del: [] }, lists: { put: [], del: [] } });
+    batches.push({ items: { put: [], del: [] }, lists: { put: ls, del: [] } });
+    for (let i = 0; i < batches.length; i++) {
+      await wk('/library/patch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(batches[i]) });
+      d2.textContent = `Guardando la biblioteca en Backblaze… ${i + 1}/${batches.length}`;
+      progress(10 + 40 * (i + 1) / batches.length);
+    }
+
+    /* 5. Comprobar que el audio de cada canción está en Backblaze */
+    const d3 = log('Comprobando que cada canción tiene su archivo…');
+    let missing = 0, checked = 0;
+    await pool(rows, 4, async row => {
+      try { await wk('/f/' + enc(row.id), { method: 'HEAD' }); }
+      catch (e) { if (e.status === 404) { missing++; addErr(`sin archivo en Backblaze: «${row.title || row.id}»`); } }
+      d3.textContent = `Comprobando que cada canción tiene su archivo… ${++checked}/${rows.length}`;
+      progress(50 + 50 * checked / rows.length);
+    });
+
+    /* 6. Resumen */
+    const lib = await (await wk('/library')).json();
+    const nI = Object.keys(lib.items || {}).length, nL = Object.keys(lib.lists || {}).length;
+    log(`En Backblaze ya hay ${nI} canciones y ${nL} listas.`, 'ok');
+    if (missing === rows.length) log('Ninguna canción tiene archivo: ALLOWED_USER_ID en Cloudflare no coincide con tu User UID de Supabase. Corrígelo y repite.', 'bad');
+    else if (missing) log(`${missing} canciones no tienen archivo en Backblaze (ver la lista de abajo).`, 'bad');
+    else log('Todas las canciones tienen su archivo. Ya puedes abrir Orpheus y entrar con tu contraseña.', 'ok');
+    progress(100);
+  } catch (e) {
+    log(e.message, 'bad');
+  }
+  go.disabled = false; go.textContent = 'Volver a copiar';
+}
+$('go').onclick = run;
+</script>
+</body>
+</html>
