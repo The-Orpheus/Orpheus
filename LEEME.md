@@ -32,4 +32,5 @@ Orpheus/
 - Para que un dispositivo recuerde la sesión, en `js/app.js` cambia `rememberLogin: false` por `true` (eso sí guarda la sesión en el dispositivo).
 - Los cambios se suben a los pocos segundos; si cierras la pestaña con cambios sin subir, el navegador te avisa.
 - `worker/worker.js` solo contiene el nombre de tu bucket y su dirección pública, nunca claves ni contraseñas (esas viven en Cloudflare).
-- Si editas `js/app.js` o `css/style.css`, sube también `index.html` con el número `?v=` cambiado (por ejemplo `?v=10`) para que los navegadores descarguen la versión nueva.
+- **Etiquetas al añadir archivos:** se leen título, autor, álbum, nº de pista y carátula en MP3 (ID3v2/ID3v1), FLAC, OGG/Opus (Vorbis comments), M4A/MP4 (átomos iTunes) y WAV (`LIST/INFO` y chunk `id3`). En los formatos sin etiquetas se usa el nombre del archivo.
+- Si editas `js/app.js` o `css/style.css`, sube también `index.html` con el número `?v=` cambiado (por ejemplo `?v=12`) para que los navegadores descarguen la versión nueva.
