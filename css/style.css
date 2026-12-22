@@ -639,6 +639,30 @@ dialog::backdrop { background: var(--scrim); }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .dlg-body .err { color: var(--danger); font-weight: 500; }
 
+/* --- Panel de progreso de importación --- */
+dialog.import-dlg { width: min(94vw, 560px); max-height: min(90dvh, 720px); overflow: hidden; }
+.import-body { gap: 10px; max-height: min(90dvh, 720px); }
+.imp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.imp-title { min-width: 0; }
+.imp-summary { margin: 4px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: .85rem; }
+.imp-pct { flex: none; color: var(--accent-text); font: 800 1.6rem/1 var(--font-d); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.imp-bar { flex: none; height: 10px; overflow: hidden; border: 1px solid var(--line); border-radius: 99px; background: var(--panel2); }
+.imp-bar > i { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--cyan), var(--accent)); transition: width .18s linear; }
+.imp-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.imp-meta span:last-child { color: var(--muted); }
+.imp-eta { color: var(--muted); font-size: .82rem; }
+.imp-list { flex: 1 1 auto; min-height: 84px; max-height: 42vh; overflow: auto; overscroll-behavior: contain; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.imp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name size" "status status"; column-gap: 10px; row-gap: 1px; align-items: center; padding: 6px 8px; border-radius: 8px; }
+.imp-row + .imp-row { margin-top: 2px; }
+.imp-row.uploading { background: color-mix(in srgb, var(--cyan) 12%, transparent); }
+.imp-name { grid-area: name; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9rem; font-weight: 600; }
+.imp-size { grid-area: size; color: var(--muted); font-size: .78rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.imp-status { grid-area: status; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: .78rem; }
+.imp-row.reading .imp-status,
+.imp-row.uploading .imp-status { color: var(--accent-text); font-weight: 600; }
+.imp-row.done .imp-status { color: color-mix(in srgb, var(--cyan) 45%, var(--text)); font-weight: 600; }
+.imp-row.error .imp-status { color: var(--danger); }
+
 .toast {
   position: fixed;
   left: 50%;
@@ -742,6 +766,18 @@ dialog::backdrop { background: var(--scrim); }
 
 @media (max-width: 460px) {
   .quota-pct { font-size: .62rem; }
+}
+
+@media (max-width: 520px) {
+  dialog.import-dlg { width: calc(100vw - 12px); max-height: 92dvh; border-radius: 8px 18px 8px 18px; }
+  .import-body { max-height: 92dvh; gap: 8px; padding: 16px; }
+  .imp-pct { font-size: 1.35rem; }
+  .imp-list { max-height: 40dvh; }
+  #importDlg .dlg-actions .btn { flex: 1; justify-content: center; }
+}
+
+@media (max-width: 820px) {
+  .dlg-body input { font-size: 16px; }   /* evita el zoom automático de iOS al enfocar */
 }
 
 @media (prefers-reduced-motion: reduce) {
