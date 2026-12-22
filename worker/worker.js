@@ -15,8 +15,9 @@ const MAX_LIB     = 8 * 1024 * 1024;          // tope del archivo de biblioteca
 const MAX_FAILS   = 5;                        // intentos fallidos desde una misma conexión antes de bloquearla
 const LOCK_S      = 30 * 60;                  // duración del bloqueo (30 minutos)
 const GLOBAL_MAX  = 60;                       // intentos fallidos entre todas las conexiones en una hora antes de bloquear el inicio de sesión
+const ACCESS_PASSWORD = '088808';             // contraseña simple de acceso (ventana de login de la página)
 /* Variables que añades en Cloudflare (Settings → Variables and Secrets):
-   Secrets: B2_KEY_ID, B2_APP_KEY, SIGN_SECRET, APP_PASSWORD
+   Secrets: B2_KEY_ID, B2_APP_KEY, SIGN_SECRET
    Text:    ALLOWED_USER_ID  (nombre de tu carpeta en el bucket; deja el mismo que ya tienes para conservar tus canciones) */
 
 const te = new TextEncoder();
@@ -175,7 +176,6 @@ export default {
 
       /* Entrar con la contraseña */
       if (p === '/login' && request.method === 'POST') {
-        if (!env.APP_PASSWORD) throw new HttpError(500, 'Falta configurar APP_PASSWORD en Cloudflare');
         if (!env.SIGN_SECRET) throw new HttpError(500, 'Falta configurar SIGN_SECRET');
         const luid = userId(env), t = now();
         const ih = (await hmacHex(env.SIGN_SECRET, 'ip|' + (request.headers.get('CF-Connecting-IP') || 'desconocida'))).slice(0, 20);
@@ -184,7 +184,7 @@ export default {
         if (mine.until > t) throw new HttpError(429, waitText(mine.until - t));
         if (st.g.until > t) throw new HttpError(429, waitText(st.g.until - t));
         const { password } = await request.json().catch(() => ({}));
-        const a = await hmacHex('pw-check', String(password || '')), b = await hmacHex('pw-check', env.APP_PASSWORD);
+        const a = await hmacHex('pw-check', String(password ?? '')), b = await hmacHex('pw-check', ACCESS_PASSWORD);
         if (!safeEqual(a, b)) {
           mine.n++; mine.t = t;
           if (mine.n >= MAX_FAILS) { mine.until = t + LOCK_S; mine.n = 0; }
