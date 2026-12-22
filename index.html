@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=9">
+<link rel="stylesheet" href="css/style.css?v=11">
 </head>
 
 <body>
@@ -204,6 +204,26 @@
 <div class="drop" id="drop" hidden>Suelta los archivos para añadirlos</div>
 <input type="file" id="fileInput" accept=".mp3,audio/*" multiple hidden>
 
-<script src="js/app.js?v=9"></script>
+<dialog id="importDlg" class="import-dlg" aria-labelledby="impTitle">
+  <div class="dlg-body import-body">
+    <div class="imp-head">
+      <div class="imp-title">
+        <h2 id="impTitle">Añadiendo archivos</h2>
+        <p class="imp-summary" id="impSummary">Preparando…</p>
+      </div>
+      <div class="imp-pct" id="impPct">0%</div>
+    </div>
+    <div class="imp-bar" id="impBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="impFill"></i></div>
+    <div class="imp-meta">
+      <span id="impBytes">0.000 GB de 0.000 GB</span>
+      <span id="impLeft">faltan 0.000 GB</span>
+    </div>
+    <div class="imp-eta" id="impEta">Tiempo restante aprox.: calculando…</div>
+    <div class="imp-list" id="impList" role="list"></div>
+    <div class="dlg-actions"><button class="btn primary" id="impClose" type="button" disabled>Cerrar</button></div>
+  </div>
+</dialog>
+
+<script src="js/app.js?v=11"></script>
 </body>
 </html>

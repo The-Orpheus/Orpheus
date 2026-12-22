@@ -15,7 +15,7 @@ Orpheus/
 
 ## Instalación (en este orden)
 
-1. **Cloudflare:** abre tu Worker → *Edit code* → pega todo `worker/worker.js` → *Deploy*. En *Settings → Variables and Secrets* añade (o cambia) el Secret `APP_PASSWORD` con tu contraseña. No toques `B2_KEY_ID`, `B2_APP_KEY`, `SIGN_SECRET` ni `ALLOWED_USER_ID`.
+1. **Cloudflare:** abre tu Worker → *Edit code* → pega todo `worker/worker.js` → *Deploy*. La contraseña de acceso ya está en el código del Worker (`088808`), no hace falta configurar `APP_PASSWORD`. En *Settings → Variables and Secrets* deben existir los Secrets `B2_KEY_ID`, `B2_APP_KEY` y `SIGN_SECRET` (y `ALLOWED_USER_ID` si lo usas). **Si el Worker ya estaba desplegado con una versión anterior, tienes que volver a desplegarlo con este `worker.js`; si no, el login responde «Falta iniciar sesión» y no entra.**
 2. **GitHub:** sube el contenido de esta carpeta al repositorio (arrastra `index.html`, `css`, `js`, `assets`, `worker` y `herramientas`), reemplazando lo anterior. Borra del repositorio `migrar.html` y `migrar-datos.html` si estaban en la raíz.
 3. **Solo si tu biblioteca aún está en Supabase:** abre `https://the-orpheus.github.io/Orpheus/herramientas/migrar-desde-supabase.html` y sigue la pantalla. Al terminar, borra la carpeta `herramientas` del repositorio.
 4. Abre la página en una ventana privada, entra con tu contraseña y comprueba que todo está.
