@@ -15,6 +15,8 @@ const MAX_LIB     = 8 * 1024 * 1024;          // tope del archivo de biblioteca
 const MAX_FAILS   = 5;                        // intentos fallidos desde una misma conexión antes de bloquearla
 const LOCK_S      = 30 * 60;                  // duración del bloqueo (30 minutos)
 const GLOBAL_MAX  = 60;                       // intentos fallidos entre todas las conexiones en una hora antes de bloquear el inicio de sesión
+const LIB_CACHE_S = 7 * 24 * 3600;            // la biblioteca se guarda en la caché del borde para no bajarla de Backblaze en cada visita
+const COVER_CACHE_S = 365 * 24 * 3600;        // las carátulas (cov-<id>) nunca cambian: se guardan en la caché del borde
 const ACCESS_PASSWORD = '088808';             // contraseña simple de acceso (ventana de login de la página)
 /* Variables que añades en Cloudflare (Settings → Variables and Secrets):
    Secrets: B2_KEY_ID, B2_APP_KEY, SIGN_SECRET
@@ -24,6 +26,14 @@ const te = new TextEncoder();
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const now = () => Math.floor(Date.now() / 1000);
+
+/* Caché del borde de Cloudflare (Cache API). Guarda la biblioteca y las carátulas para no
+   volver a pedirlas a Backblaze en cada visita. Si el dominio no la admite, se ignora sin fallar. */
+function edgeCache() { try { return typeof caches !== 'undefined' && caches.default ? caches.default : null; } catch (e) { return null; } }
+async function cacheGet(key) { const c = edgeCache(); if (!c) return null; try { return await c.match(key); } catch (e) { return null; } }
+async function cachePut(key, res) { const c = edgeCache(); if (!c) return; try { await c.put(key, res); } catch (e) {} }
+const libCacheKey = (origin, uid) => new Request(`${origin}/__cache/library/${encodeURIComponent(uid)}`, { method: 'GET' });
+const coverCacheKey = (origin, uid, id) => new Request(`${origin}/__cache/cover/${encodeURIComponent(uid)}/${encodeURIComponent(id)}`, { method: 'GET' });
 
 const keyCache = new Map();
 async function hmacKey(secret) {
@@ -165,12 +175,23 @@ export default {
         if (!env.SIGN_SECRET) throw new HttpError(500, 'Falta configurar SIGN_SECRET');
         if (!exp || exp < now()) throw new HttpError(403, 'Enlace caducado');
         if (!safeEqual(t, await streamToken(env, uid, id, exp))) throw new HttpError(403, 'Enlace no válido');
+        /* Las carátulas no cambian nunca: si ya están en la caché del borde se sirven desde ahí,
+           sin tocar Backblaze (ahorra transacciones de descarga y datos). El audio sigue por streaming. */
+        const isCover = id.startsWith('cov-') && request.method === 'GET';
+        const cKey = isCover ? coverCacheKey(url.origin, uid, id) : null;
+        if (isCover) { const hit = await cacheGet(cKey); if (hit) return hit; }
         const headers = {}; const range = request.headers.get('Range'); if (range) headers.Range = range;
         const up = await fetch(await b2Url(env, request.method, `${uid}/${id}`), { method: request.method, headers });
         if (up.status === 404) throw new HttpError(404, 'No existe');
         const out = {};
         for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) { const v = up.headers.get(h); if (v) out[h] = v; }
         if (!out['accept-ranges']) out['accept-ranges'] = 'bytes';
+        if (isCover && up.status === 200) {
+          const buf = await up.arrayBuffer();
+          const h = { ...CORS, ...out, 'cache-control': `public, max-age=${COVER_CACHE_S}, immutable` };
+          await cachePut(cKey, new Response(buf, { status: 200, headers: h }));
+          return new Response(buf, { status: 200, headers: h });
+        }
         return reply(request.method === 'HEAD' ? null : up.body, up.status, out);
       }
 
@@ -221,15 +242,32 @@ export default {
 
       /* Biblioteca */
       if (p === '/library' && request.method === 'GET') {
-        const g = await fetch(await b2Url(env, 'GET', libKey(uid)));
+        const inm = request.headers.get('If-None-Match') || '';
+        const cKey = libCacheKey(url.origin, uid);
+        const cached = await cacheGet(cKey);
+        if (cached) {
+          const cEtag = cached.headers.get('etag') || '';
+          /* Caché del borde caliente: responde sin tocar Backblaze (ahorra Class B).
+             La caché la actualiza /library/patch en cada cambio, así que está al día. */
+          if (cEtag && inm === cEtag) return reply(null, 304, { ETag: cEtag });
+          if (cEtag) return reply(await cached.text(), 200, { 'Content-Type': 'application/json', ETag: cEtag });
+        }
+        const b2Headers = {};
+        if (inm && inm !== '"empty"') b2Headers['If-None-Match'] = inm;
+        const g = await fetch(await b2Url(env, 'GET', libKey(uid)), { headers: b2Headers });
+        if (g.status === 304) return reply(null, 304, { ETag: inm });
         if (g.status === 404) {
-          if (request.headers.get('If-None-Match') === '"empty"') return reply(null, 304, { ETag: '"empty"' });
+          const empty = JSON.stringify({ items: {}, lists: {} });
+          await cachePut(cKey, new Response(empty, { headers: { 'Content-Type': 'application/json', ETag: '"empty"', 'Cache-Control': `public, max-age=${LIB_CACHE_S}` } }));
+          if (inm === '"empty"') return reply(null, 304, { ETag: '"empty"' });
           return json({ items: {}, lists: {} }, 200, { ETag: '"empty"' });
         }
         if (!g.ok) throw new HttpError(502, `Backblaze respondió ${g.status}`);
         const etag = g.headers.get('etag') || '';
-        if (etag && request.headers.get('If-None-Match') === etag) { try { await g.body?.cancel(); } catch (e) {} return reply(null, 304, { ETag: etag }); }
-        return reply(g.body, 200, { 'Content-Type': 'application/json', ...(etag ? { ETag: etag } : {}) });
+        const text = await g.text();
+        if (etag) await cachePut(cKey, new Response(text, { headers: { 'Content-Type': 'application/json', ETag: etag, 'Cache-Control': `public, max-age=${LIB_CACHE_S}` } }));
+        if (etag && inm === etag) return reply(null, 304, { ETag: etag });
+        return reply(text, 200, { 'Content-Type': 'application/json', ...(etag ? { ETag: etag } : {}) });
       }
       if (p === '/library/patch' && request.method === 'POST') {
         const body = await request.json().catch(() => null);
@@ -242,7 +280,8 @@ export default {
         const prefs = cleanPrefs(body.prefs);
         const g = await fetch(await b2Url(env, 'GET', libKey(uid)));
         let doc = { items: {}, lists: {} };
-        if (g.status === 200) { try { doc = await g.json(); } catch (e) { throw new HttpError(500, 'El archivo de biblioteca está dañado; no se tocó'); } }
+        let baseEtag = '"empty"';
+        if (g.status === 200) { baseEtag = g.headers.get('etag') || ''; try { doc = await g.json(); } catch (e) { throw new HttpError(500, 'El archivo de biblioteca está dañado; no se tocó'); } }
         else if (g.status !== 404) throw new HttpError(502, `Backblaze respondió ${g.status}`);
         for (const store of ['items', 'lists']) {
           doc[store] = doc[store] && typeof doc[store] === 'object' ? doc[store] : {};
@@ -255,7 +294,9 @@ export default {
         if (text.length > MAX_LIB) throw new HttpError(413, 'La biblioteca es demasiado grande');
         const up = await fetch(await b2Url(env, 'PUT', libKey(uid)), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: text });
         if (!up.ok) throw new HttpError(502, `Backblaze respondió ${up.status}: ${(await up.text()).slice(0, 200)}`);
-        return json({ ok: true, items: Object.keys(doc.items).length, lists: Object.keys(doc.lists).length });
+        const etag = up.headers.get('etag') || '';
+        if (etag) await cachePut(libCacheKey(url.origin, uid), new Response(text, { headers: { 'Content-Type': 'application/json', ETag: etag, 'Cache-Control': `public, max-age=${LIB_CACHE_S}` } }));
+        return json({ ok: true, items: Object.keys(doc.items).length, lists: Object.keys(doc.lists).length, etag, base: baseEtag });
       }
 
       /* Archivos: audio y carátulas */

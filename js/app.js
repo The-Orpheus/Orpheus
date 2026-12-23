@@ -112,7 +112,10 @@ const Cloud = (() => {
       const j = await r.json();
       return { etag: r.headers.get('ETag') || '', items: j.items || {}, lists: j.lists || {}, prefs: j.prefs || {} };
     },
-    pushPatch: patch => call('/library/patch', post(patch)),
+    pushPatch: async (patch, baseEtag) => {
+      const r = await call('/library/patch', post({ ...patch, etag: baseEtag || '' }));
+      try { return await r.json(); } catch (e) { return null; }
+    },
 
     /* Archivos: audio y carátulas (bucket privado) */
     uploadFile: (id, blob, onProgress) => new Promise((resolve, reject) => {
@@ -164,7 +167,7 @@ const DB = (() => {
   }
   function flushSoon() {
     clearTimeout(timer);
-    timer = setTimeout(() => flush().catch(() => {}), pend.length && pend.every(x => x.op === 'prefs') ? 3000 : 400);
+    timer = setTimeout(() => flush().catch(() => {}), pend.length && pend.every(x => x.op === 'prefs') ? 3000 : 800);
   }
   function flush() {
     if (!flushP) flushP = doFlush().finally(() => { flushP = null; });
@@ -196,7 +199,11 @@ const DB = (() => {
     }
     if (sent.length) {
       try {
-        await Cloud.pushPatch(patch);
+        const res = await Cloud.pushPatch(patch, etag);
+        /* El Worker devuelve el ETag nuevo y el ETag sobre el que aplicó el cambio. Si coinciden,
+           la biblioteca en memoria ya es la de la nube: se adopta el ETag y la próxima
+           sincronización no vuelve a descargar el JSON entero (ahorra datos y peticiones a Backblaze). */
+        if (res && res.etag && res.base === etag) etag = res.etag;
         for (const k of files) await Cloud.removeFile(k).catch(e => { if (e.status !== 404 && e.status !== 400) throw e; });
       } catch (e) { rest.push(...sent); }
     }
@@ -672,7 +679,7 @@ const state = {
   shuffle: false, repeat: 'off',    // off | all | one
 };
 const audio = new Audio();
-audio.preload = 'auto';
+audio.preload = 'metadata';          // solo metadatos hasta que se pulsa reproducir; el audio se oye por streaming sin descargar el archivo entero
 let playToken = 0, errorStreak = 0, triedData = false, scrubbing = false;
 
 /* =========================== 6. PLAYER ============================= */
@@ -1089,11 +1096,21 @@ async function removeFromList(itemId) {
 
 /* ============================== 8. UI ============================== */
 const PLACEHOLDER_VARIANTS = 4;   // debe coincidir con las variantes .ph[data-v] del CSS
-/* Carátulas: se piden a Backblaze solo cuando aparecen en pantalla y se guardan SOLO en la memoria de la pestaña
-   (no se guarda nada en el dispositivo). Mientras llegan se ve la letra de colores. */
+/* Carátulas: se piden a Backblaze solo cuando aparecen en pantalla, se reutilizan mientras la pestaña esté abierta
+   (coverMem) y se guardan en la caché del navegador (Cache Storage, por coverKey) para no volver a descargarlas
+   al recargar ni en otra visita. El audio nunca se guarda: se reproduce por streaming.
+   Mientras llegan se ve la letra de colores. */
+const COVER_CACHE = 'orpheus-covers-v1';
 const coverMem = new Map();             // coverKey -> blob: URL (memoria de la pestaña)
 const coverWait = new Set(), coverBusy = new Set();
-let coverBatch = null;
+const coverFailAt = new Map();          // coverKey -> último fallo (evita reintentos seguidos sin conexión)
+let coverBatch = null, coverStoreP = null;
+function coverStore() {
+  if (typeof caches === 'undefined') return null;
+  if (!coverStoreP) coverStoreP = caches.open(COVER_CACHE).catch(() => null);
+  return coverStoreP;
+}
+const coverCacheKey = k => location.origin + '/__cover/' + encodeURIComponent(k);
 function coverSrc(it) {
   if (!it) return null;
   if (it.cover) return it.cover;                        // imagen recién añadida (aún en memoria)
@@ -1102,26 +1119,112 @@ function coverSrc(it) {
 function wantCover(id) {
   const it = state.items.get(id);
   if (!it || !it.coverKey || it.cover || coverMem.has(it.coverKey) || coverBusy.has(id)) return;
+  const failedAt = coverFailAt.get(it.coverKey);
+  if (failedAt && Date.now() - failedAt < 30000) return;
   coverWait.add(id);
   coverBatch ||= setTimeout(fetchCovers, 40);
 }
 async function fetchCovers() {
   coverBatch = null;
   const ids = [...coverWait]; coverWait.clear();
+  if (!ids.length) return;
   ids.forEach(id => coverBusy.add(id));
   const keyOf = id => state.items.get(id)?.coverKey;
-  let urls = {};
-  try { urls = await DB.streamUrls([...new Set(ids.map(keyOf).filter(Boolean))]); } catch (e) { /* sin conexión: se reintenta al volver a dibujar */ }
-  await Promise.all(ids.map(async id => {
-    try {
-      const k = keyOf(id), u = urls[k];
-      if (!u) return;
-      const r = await fetch(u, { cache: 'no-store' });
-      if (!r.ok) return;
-      coverMem.set(k, URL.createObjectURL(await r.blob()));
-      paintCover(id);
-    } catch (e) { /* se reintenta la próxima vez que aparezca */ } finally { coverBusy.delete(id); }
-  }));
+  try {
+    const store = await coverStore();
+    const keys = [...new Set(ids.map(keyOf).filter(Boolean))];
+    /* 1) ¿Ya están en la caché del navegador? Se muestran al instante: ni firma ni descarga. */
+    const cached = new Map();
+    if (store) await Promise.all(keys.map(async k => {
+      try {
+        const r = await store.match(coverCacheKey(k));
+        if (r) cached.set(k, await r.blob());
+      } catch (e) { /* caché no disponible: se descarga */ }
+    }));
+    const need = new Map();                         // coverKey -> ids que esperan esa portada
+    for (const id of ids) {
+      const k = keyOf(id);
+      if (!k) { coverBusy.delete(id); continue; }
+      if (coverMem.has(k)) { paintCover(id); coverBusy.delete(id); continue; }
+      const blob = cached.get(k);
+      if (blob) {
+        coverMem.set(k, URL.createObjectURL(blob));
+        paintCover(id);
+        coverBusy.delete(id);
+      } else {
+        if (!need.has(k)) need.set(k, []);
+        need.get(k).push(id);
+      }
+    }
+    const todo = [...need.keys()];
+    if (!todo.length) return;
+    /* 2) Las que faltan: un solo /sign-many para todas, descarga en paralelo y se guardan en la caché. */
+    let urls = {};
+    try { urls = await DB.streamUrls(todo); } catch (e) { /* sin conexión: se reintenta más tarde */ }
+    await Promise.all(todo.map(async k => {
+      const list = need.get(k);
+      try {
+        const u = urls[k];
+        if (!u) { list.forEach(id => coverFailAt.set(k, Date.now())); return; }
+        const r = await fetch(u, { cache: 'no-store' });
+        if (!r.ok) { list.forEach(id => coverFailAt.set(k, Date.now())); return; }
+        const blob = await r.blob();
+        if (store) {
+          try {
+            await store.put(coverCacheKey(k), new Response(blob, { headers: { 'Content-Type': blob.type || 'image/jpeg' } }));
+          } catch (e) { /* sin espacio o caché no disponible: se sigue usando la copia en memoria */ }
+        }
+        if (!coverMem.has(k)) coverMem.set(k, URL.createObjectURL(blob));
+        list.forEach(id => paintCover(id));
+        coverFailAt.delete(k);
+      } catch (e) {
+        list.forEach(id => coverFailAt.set(k, Date.now()));   // se reintenta la próxima vez que aparezca
+      } finally {
+        list.forEach(id => coverBusy.delete(id));
+      }
+    }));
+  } finally {
+    ids.forEach(id => coverBusy.delete(id));
+  }
+}
+
+/* Precarga suave de carátulas en segundo plano: guarda en caché las que faltan (una sola vez),
+   en tandas pequeñas y solo cuando hay conexión, para no gastar datos de golpe ni repetir descargas. */
+let coverWarmRun = false;
+async function warmCovers() {
+  if (coverWarmRun || !navigator.onLine) return;
+  const store = await coverStore();
+  if (!store) return;
+  const keys = [...new Set([...state.items.values()].map(it => it.coverKey).filter(k => k && !coverMem.has(k)))];
+  if (!keys.length) return;
+  coverWarmRun = true;
+  try {
+    const missing = [];
+    for (const k of keys) {
+      try { if (!(await store.match(coverCacheKey(k)))) missing.push(k); } catch (e) { return; }
+    }
+    for (let i = 0; i < missing.length; i += 20) {
+      if (!navigator.onLine) break;
+      const batch = missing.slice(i, i + 20);
+      let urls = {};
+      try { urls = await DB.streamUrls(batch); } catch (e) { break; }
+      await Promise.all(batch.map(async k => {
+        try {
+          const u = urls[k]; if (!u) return;
+          const r = await fetch(u, { cache: 'no-store' });
+          if (!r.ok) return;
+          const blob = await r.blob();
+          try { await store.put(coverCacheKey(k), new Response(blob, { headers: { 'Content-Type': blob.type || 'image/jpeg' } })); } catch (e) {}
+        } catch (e) { /* se omitió: volverá a intentarse en otra sesión */ }
+      }));
+      if (i + 20 < missing.length) await new Promise(res => setTimeout(res, 800));
+    }
+  } finally { coverWarmRun = false; }
+}
+function scheduleCoverWarm() {
+  const run = () => { warmCovers().catch(() => {}); };
+  if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 4000 });
+  else setTimeout(run, 1500);
 }
 function paintCover(id) {
   const it = state.items.get(id), src = coverSrc(it);
@@ -1130,14 +1233,19 @@ function paintCover(id) {
   if (state.currentId === id) setMediaSession(it);
 }
 const coverIO = 'IntersectionObserver' in window
-  ? new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { coverIO.unobserve(e.target); wantCover(e.target.dataset.cv); } }, { rootMargin: '300px' })
+  ? new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { coverIO.unobserve(e.target); wantCover(e.target.dataset.cv); } }, { rootMargin: '120px' })
   : null;
 function watchCovers() {
-  $$('[data-cv]:not([data-cvo])').forEach(el => { el.dataset.cvo = '1'; coverIO ? coverIO.observe(el) : wantCover(el.dataset.cv); });
+  const nodes = $$('[data-cv]:not([data-cvo])');
+  if (!nodes.length) return;
+  nodes.forEach(el => { el.dataset.cvo = '1'; coverIO ? coverIO.observe(el) : wantCover(el.dataset.cv); });
 }
 let watchFrame = 0;
-new MutationObserver(() => { if (!watchFrame) watchFrame = requestAnimationFrame(() => { watchFrame = 0; watchCovers(); }); })
-  .observe(document.documentElement, { childList: true, subtree: true });
+new MutationObserver(recs => {
+  if (watchFrame) return;
+  if (!recs.some(r => r.addedNodes && r.addedNodes.length)) return;
+  watchFrame = requestAnimationFrame(() => { watchFrame = 0; watchCovers(); });
+}).observe(document.documentElement, { childList: true, subtree: true });
 function coverHTML(it) {
   const src = coverSrc(it);
   return src
@@ -1716,6 +1824,7 @@ async function loadFromDB() {
   state.items = new Map(items.map(i => [i.id, i]));
   state.lists = lists.sort((a, b) => a.created - b.created);
   if (state.view.type === 'list' && !getList(state.view.id)) state.view = { type: 'library', id: null };
+  scheduleCoverWarm();
 }
 
 /* Pantalla de entrada: se muestra una sola vez por dispositivo */
@@ -1807,7 +1916,7 @@ function cleanupLegacy() {
   /* 3. Mantenerse al día con otros dispositivos: al volver la conexión y al volver a la pestaña */
   addEventListener('online', () => runSync(true));
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && Date.now() - DB.lastSync() > 60000) runSync(true);
+    if (!document.hidden && Date.now() - DB.lastSync() > 300000) runSync(true);   // como mucho una comprobación cada 5 min
   });
   addEventListener('beforeunload', e => { if (DB.pending()) { e.preventDefault(); e.returnValue = ''; } });   // avisa si hay cambios sin subir
 })();

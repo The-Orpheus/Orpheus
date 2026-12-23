@@ -15,16 +15,17 @@ Orpheus/
 
 ## Instalación (en este orden)
 
-1. **Cloudflare:** abre tu Worker → *Edit code* → pega todo `worker/worker.js` → *Deploy*. La contraseña de acceso ya está en el código del Worker (`088808`), no hace falta configurar `APP_PASSWORD`. En *Settings → Variables and Secrets* deben existir los Secrets `B2_KEY_ID`, `B2_APP_KEY` y `SIGN_SECRET` (y `ALLOWED_USER_ID` si lo usas). **Si el Worker ya estaba desplegado con una versión anterior, tienes que volver a desplegarlo con este `worker.js`; si no, el login responde «Falta iniciar sesión» y no entra.**
+1. **Cloudflare:** abre tu Worker → *Edit code* → pega todo `worker/worker.js` → *Deploy*. La contraseña de acceso ya está en el código del Worker (`088808`), no hace falta configurar `APP_PASSWORD`. En *Settings → Variables and Secrets* deben existir los Secrets `B2_KEY_ID`, `B2_APP_KEY` y `SIGN_SECRET` (y `ALLOWED_USER_ID` si lo usas). **Si el Worker ya estaba desplegado con una versión anterior, tienes que volver a desplegarlo con este `worker.js`; si no, el login responde «Falta iniciar sesión» y no entra y tampoco se activan las mejoras de caché.**
 2. **GitHub:** sube el contenido de esta carpeta al repositorio (arrastra `index.html`, `css`, `js`, `assets`, `worker` y `herramientas`), reemplazando lo anterior. Borra del repositorio `migrar.html` y `migrar-datos.html` si estaban en la raíz.
 3. **Solo si tu biblioteca aún está en Supabase:** abre `https://the-orpheus.github.io/Orpheus/herramientas/migrar-desde-supabase.html` y sigue la pantalla. Al terminar, borra la carpeta `herramientas` del repositorio.
 4. Abre la página en una ventana privada, entra con tu contraseña y comprueba que todo está.
 
 ## Tus reglas y cómo se cumplen
 
-- **No se guarda nada en el dispositivo:** sin base de datos local ni copias de canciones o carátulas. Todo se descarga al abrir y vive en la memoria de la pestaña. La sesión solo dura mientras la pestaña esté abierta. Al abrir esta versión se borran solos los restos de versiones anteriores.
+- **No se guardan canciones en el dispositivo:** sin base de datos local ni copias de la música; las canciones se oyen por streaming (nunca se descarga el archivo entero en el navegador). La sesión solo dura mientras la pestaña esté abierta. Al abrir esta versión se borran solos los restos de versiones anteriores.
+- **Portadas en caché:** las carátulas se guardan en la caché del navegador (y en la caché del borde de Cloudflare) para no volver a descargarlas de Backblaze al recargar o volver a entrar; así se gastan muchos menos datos.
 - **Solo Backblaze:** canciones, carátulas, biblioteca (un archivo JSON) y ajustes viven en tu bucket. Supabase ya no se usa. Cloudflare sigue como intermediario gratuito (sin él, la clave de Backblaze quedaría a la vista en la página).
-- **Rendimiento:** la lista de 265 canciones aparece en menos de medio segundo; las carátulas se piden solo cuando se ven; los enlaces de las siguientes canciones se preparan por adelantado.
+- **Rendimiento:** la lista aparece en menos de medio segundo; las carátulas se piden solo cuando se ven y quedan cacheadas; la biblioteca se guarda en la caché de Cloudflare y solo se baja de Backblaze cuando cambia; los enlaces de las siguientes canciones se preparan por adelantado (solo la firma, sin descargar audio).
 - **Contraseña única:** guardada en Cloudflare, nunca dentro de la página. Tras 5 intentos fallidos desde una conexión se bloquea 30 minutos.
 
 ## Notas
