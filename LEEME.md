@@ -27,6 +27,7 @@ Orpheus/
 - **Solo Backblaze:** canciones, carátulas, biblioteca (un archivo JSON) y ajustes viven en tu bucket. Supabase ya no se usa. Cloudflare sigue como intermediario gratuito (sin él, la clave de Backblaze quedaría a la vista en la página).
 - **Rendimiento:** la lista aparece en menos de medio segundo; las carátulas se piden solo cuando se ven y quedan cacheadas; la biblioteca se guarda en la caché de Cloudflare y solo se baja de Backblaze cuando cambia; los enlaces de las siguientes canciones se preparan por adelantado (solo la firma, sin descargar audio).
 - **Contraseña única:** guardada en Cloudflare, nunca dentro de la página. Tras 5 intentos fallidos desde una conexión se bloquea 30 minutos.
+- **Selección múltiple:** pulsa *Seleccionar* en la cabecera (o usa Ctrl/clic, Shift+clic o Shift+clic para un rango) para marcar varias canciones y marcar/desmarcar favoritos, añadirlas a una lista o crear una nueva, quitarlas de la lista actual, añadirlas a la cola o borrarlas en bloque. `Esc` sale del modo selección.
 
 ## Notas
 
@@ -34,4 +35,4 @@ Orpheus/
 - Los cambios se suben a los pocos segundos; si cierras la pestaña con cambios sin subir, el navegador te avisa.
 - `worker/worker.js` solo contiene el nombre de tu bucket y su dirección pública, nunca claves ni contraseñas (esas viven en Cloudflare).
 - **Etiquetas al añadir archivos:** se leen título, autor, álbum, nº de pista y carátula en MP3 (ID3v2/ID3v1), FLAC, OGG/Opus (Vorbis comments), M4A/MP4 (átomos iTunes) y WAV (`LIST/INFO` y chunk `id3`). En los formatos sin etiquetas se usa el nombre del archivo.
-- Si editas `js/app.js` o `css/style.css`, sube también `index.html` con el número `?v=` cambiado (por ejemplo `?v=12`) para que los navegadores descarguen la versión nueva.
+- Si editas `js/app.js` o `css/style.css`, sube también `index.html` con el número `?v=` cambiado (por ejemplo `?v=14`) para que los navegadores descarguen la versión nueva.

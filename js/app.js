@@ -674,6 +674,9 @@ const state = {
   queue: [], order: [], pos: -1,    // cola base, orden real (con aleatorio / arrastre) y posición
   source: { type: 'library', id: null, sort: 'added' },   // de dónde salió la cola
   temp: new Set(),                  // ids añadidos a la cola de forma temporal (búsqueda)
+  selected: new Set(),              // ids marcados para acciones múltiples
+  selecting: false,                 // modo selección múltiple activo
+  lastSel: null,                    // último id marcado (para selección por rangos con Shift)
   expanded: false,                  // ventana de reproducción desplegada
   currentId: null, currentBlob: null, currentUrl: null,
   shuffle: false, repeat: 'off',    // off | all | one
@@ -1043,29 +1046,35 @@ async function toggleFav(id) {
   renderNav(); renderRows();
 }
 
-async function deleteItem(id) {
-  const it = state.items.get(id); if (!it) return;
-  const ok = await ask({ title: 'Eliminar de la biblioteca', text: `«${it.title}» se quitará de la biblioteca y de todas las listas.`, ok: 'Eliminar' });
+async function deleteItems(ids) {
+  const set = new Set(ids.filter(id => state.items.has(id)));
+  if (!set.size) return;
+  const text = set.size === 1
+    ? `«${state.items.get([...set][0]).title}» se quitará de la biblioteca y de todas las listas.`
+    : `Se quitarán ${set.size} canciones de la biblioteca y de todas las listas.`;
+  const ok = await ask({ title: 'Eliminar de la biblioteca', text, ok: 'Eliminar' });
   if (!ok) return;
-  if (state.currentId === id) stopPlayback();
-  state.items.delete(id);
-  await DB.del('items', id); await DB.del('files', id);
-  for (const l of state.lists) if (l.ids.includes(id)) { l.ids = l.ids.filter(x => x !== id); await saveList(l); }
-  state.queue = state.queue.filter(x => x !== id);
-  state.order = state.order.filter(x => x !== id);
+  if (state.currentId && set.has(state.currentId)) stopPlayback();
+  for (const id of set) { state.items.delete(id); state.selected.delete(id); await DB.del('items', id); await DB.del('files', id); }
+  for (const l of state.lists) if (l.ids.some(x => set.has(x))) { l.ids = l.ids.filter(x => !set.has(x)); await saveList(l); }
+  state.queue = state.queue.filter(x => !set.has(x));
+  state.order = state.order.filter(x => !set.has(x));
   state.pos = Math.max(0, state.order.indexOf(state.currentId));
-  state.temp.delete(id); refreshQueue();
+  for (const id of set) state.temp.delete(id);
+  refreshQueue();
   renderNav(); renderMain();
 }
+const deleteItem = id => deleteItems([id]);
 
-async function newList(itemId) {
+async function newList(itemIds) {
+  const ids = Array.isArray(itemIds) ? itemIds : itemIds ? [itemIds] : [];
   const name = await ask({ title: 'Nueva lista', input: '', placeholder: 'Nombre de la lista', ok: 'Crear' });
   if (!name) return null;
-  const l = { id: uid(), name, ids: itemId ? [itemId] : [], created: Date.now() };
+  const l = { id: uid(), name, ids, created: Date.now() };
   state.lists.push(l);
   await saveList(l);
   renderNav(); if (state.view.type === 'list') renderMain();
-  toast(itemId ? `Añadido a «${name}»` : `Lista «${name}» creada`);
+  toast(ids.length ? `${ids.length} añadido${ids.length === 1 ? '' : 's'} a «${name}»` : `Lista «${name}» creada`);
   return l;
 }
 async function renameList() {
@@ -1080,19 +1089,93 @@ async function deleteList() {
   if (!ok) return;
   state.lists = state.lists.filter(x => x.id !== l.id);
   await DB.del('lists', l.id);
+  setSelectMode(false);
   setView('library');
 }
-async function addToList(listId, itemId) {
-  const l = getList(listId); if (!l) return;
-  if (l.ids.includes(itemId)) { toast('Ya está en esa lista'); return; }
-  l.ids.push(itemId); await saveList(l);
-  renderNav(); toast(`Añadido a «${l.name}»`);
+async function addToList(listId, itemIds) {
+  const l = getList(listId);
+  const ids = Array.isArray(itemIds) ? itemIds : itemIds ? [itemIds] : [];
+  if (!l || !ids.length) return;
+  let added = 0;
+  for (const id of ids) if (!l.ids.includes(id)) { l.ids.push(id); added++; }
+  if (!added) { toast('Ya están en esa lista'); return; }
+  await saveList(l);
+  renderNav(); toast(`${added} añadido${added === 1 ? '' : 's'} a «${l.name}»`);
 }
-async function removeFromList(itemId) {
+async function removeFromList(itemIds) {
   const l = getList(state.view.id); if (!l) return;
-  l.ids = l.ids.filter(x => x !== itemId); await saveList(l);
+  const set = new Set(Array.isArray(itemIds) ? itemIds : [itemIds]);
+  l.ids = l.ids.filter(x => !set.has(x)); await saveList(l);
   renderNav(); renderMain();
+  updateSelBar();
 }
+
+/* ---- Selección múltiple ---- */
+const selIds = () => [...state.selected].filter(id => state.items.has(id));
+function setSelectMode(on) {
+  state.selecting = !!on;
+  if (!state.selecting) state.selected.clear();
+  $('#app').classList.toggle('selecting', state.selecting);
+  const b = $('#selectModeBtn');
+  b.setAttribute('aria-pressed', String(state.selecting));
+  b.querySelector('.lbl').textContent = state.selecting ? 'Cancelar' : 'Seleccionar';
+  $('#selBar').hidden = !state.selecting;
+  renderRows();
+  updateSelBar();
+}
+function toggleSel(id, range = false) {
+  if (!state.items.has(id)) return;
+  if (range && state.lastSel && state.items.has(state.lastSel)) {
+    const order = visibleItems().map(i => i.id);
+    const a = order.indexOf(state.lastSel), b = order.indexOf(id);
+    if (a >= 0 && b >= 0) {
+      for (const k of order.slice(Math.min(a, b), Math.max(a, b) + 1)) state.selected.add(k);
+    } else state.selected.add(id);
+  } else if (state.selected.has(id)) state.selected.delete(id);
+  else state.selected.add(id);
+  state.lastSel = id;
+  $$('.row').forEach(r => r.classList.toggle('sel', state.selected.has(r.dataset.id)));
+  updateSelBar();
+}
+function updateSelBar() {
+  for (const id of [...state.selected]) if (!state.items.has(id)) state.selected.delete(id);
+  const n = state.selected.size;
+  $('#selCount').textContent = n;
+  $('#selCountLabel').textContent = n === 1 ? 'seleccionada' : 'seleccionadas';
+  const off = !n;
+  $('#selFav').disabled = off; $('#selAddList').disabled = off; $('#selDelete').disabled = off;
+  $('#selQueue').disabled = off;
+  $('#selRemoveList').hidden = state.view.type !== 'list';
+  const allFav = n > 0 && selIds().every(id => state.items.get(id).fav);
+  $('#selFav').querySelector('.lbl').textContent = allFav ? 'Quitar favorito' : 'Favorito';
+  $('#selAll').textContent = n === visibleItems().length && n > 0 ? 'Ninguna' : 'Todo';
+}
+async function bulkFav() {
+  const ids = selIds(); if (!ids.length) return;
+  const fav = !ids.every(id => state.items.get(id).fav);
+  await Promise.all(ids.map(id => { const it = state.items.get(id); it.fav = fav; return DB.put('items', it); }));
+  renderNav(); renderRows(); updateSelBar();
+  toast(`${ids.length} ${fav ? 'marcada' : 'desmarcada'}${ids.length === 1 ? '' : 's'} como favorita${ids.length === 1 ? '' : 's'}`);
+}
+function openBulkListMenu(btn) {
+  const menu = $('#menu');
+  if (!state.lists.length) { newList(selIds()); return; }
+  menu.innerHTML = `<div class="mh">Añadir ${state.selected.size} a una lista</div>` +
+    state.lists.map(l => `<button type="button" role="menuitem" data-m="add" data-list="${l.id}">${esc(l.name)}</button>`).join('') +
+    `<hr><button type="button" role="menuitem" data-m="newlist">Nueva lista…</button>`;
+  menu.dataset.id = '';
+  menu.dataset.bulk = '1';
+  placeMenu(btn);
+}
+function bulkAddQueue() {
+  const ids = selIds(); if (!ids.length) return;
+  let added = 0;
+  for (const id of ids) if (!state.queue.includes(id)) { state.queue.push(id); added++; }
+  if (!state.order.length) { state.order = [...state.queue]; state.pos = 0; }
+  toast(added ? `${added} añadida${added === 1 ? '' : 's'} a la cola` : 'Ya están todas en la cola');
+  refreshQueue();
+}
+const bulkDelete = () => deleteItems(selIds());
 
 /* ============================== 8. UI ============================== */
 const PLACEHOLDER_VARIANTS = 4;   // debe coincidir con las variantes .ph[data-v] del CSS
@@ -1293,6 +1376,7 @@ function openMenu(btn, id) {
     (inList ? `<button type="button" role="menuitem" data-m="remove">Quitar de esta lista</button>` : '') +
     `<button type="button" role="menuitem" class="danger" data-m="delete">Eliminar de la biblioteca</button>`;
   menu.dataset.id = id;
+  menu.dataset.bulk = '';
   placeMenu(btn);
 }
 function placeMenu(btn) {
@@ -1303,12 +1387,14 @@ function placeMenu(btn) {
   let y = r.bottom + 4; if (y + h > innerHeight - 8) y = Math.max(8, r.top - h - 4);
   menu.style.left = x + 'px'; menu.style.top = y + 'px';
 }
-const closeMenu = () => { $('#menu').hidden = true; };
+const closeMenu = () => { $('#menu').hidden = true; $('#menu').dataset.bulk = ''; };
 
 function setView(type, id = null) {
   state.view = { type, id };
   state.query = ''; $('#search').value = ''; $('#topbar').classList.remove('searching');
   state.sort = type === 'list' ? 'manual' : type === 'album' ? 'track' : 'added';
+  state.selected.clear(); state.lastSel = null;
+  if (state.selecting) { state.selecting = false; $('#app').classList.remove('selecting'); $('#selBar').hidden = true; const b = $('#selectModeBtn'); b.setAttribute('aria-pressed', 'false'); b.querySelector('.lbl').textContent = 'Seleccionar'; }
   renderNav(); renderMain();
   $('#rows').scrollTop = 0;
 }
@@ -1324,6 +1410,7 @@ function openSortMenu(btn) {
   menu.innerHTML = `<div class="mh">Ordenar por</div>` + sortOptions().map(([v, l]) =>
     `<button type="button" role="menuitemradio" aria-checked="${v === state.sort}" data-sort="${v}">${l}</button>`).join('');
   menu.dataset.id = '';
+  menu.dataset.bulk = '';
   placeMenu(btn);
 }
 
@@ -1398,7 +1485,8 @@ function renderMain() {
   $('#viewActions').innerHTML = v.type === 'list'
     ? `<button class="btn ghost sm" type="button" data-act="rename-list" aria-label="Renombrar lista">${icon('edit')}<span class="lbl">Renombrar</span></button><button class="btn ghost sm danger" type="button" data-act="delete-list" aria-label="Eliminar lista">${icon('trash')}<span class="lbl">Eliminar lista</span></button>`
     : v.type === 'album' ? `<button class="btn ghost sm" type="button" data-act="to-albums" aria-label="Todos los álbumes">${icon('back')}<span class="lbl">Todos los álbumes</span></button>` : '';
-  $('#playAll').hidden = $('#sortBtn').hidden = v.type === 'albums';
+  if (v.type === 'albums' && state.selecting) setSelectMode(false);
+  $('#playAll').hidden = $('#sortBtn').hidden = $('#selectModeBtn').hidden = v.type === 'albums';
   renderRows();
 }
 
@@ -1412,7 +1500,8 @@ function emptyHTML() {
 }
 
 function rowHTML(it) {
-  return `<div class="row" role="listitem" tabindex="0" data-id="${it.id}">
+  return `<div class="row${state.selected.has(it.id) ? ' sel' : ''}" role="listitem" tabindex="0" aria-selected="${state.selected.has(it.id)}" data-id="${it.id}">
+    <span class="sel-box" data-act="sel" aria-label="Marcar canción">${icon('check')}</span>
     <div class="thumb">${coverHTML(it)}<span class="pl">${icon('play')}</span></div>
     <div class="meta"><div class="t">${esc(it.title)}</div><div class="a">${esc(it.artist || 'Sin autor')}</div></div>
     <div class="alb">${esc(it.album)}</div>
@@ -1446,6 +1535,7 @@ function renderRows() {
   $('#playAll').disabled = !arr.length;
   $('#rows').innerHTML = arr.length ? arr.map(rowHTML).join('') : emptyHTML();
   markPlaying();
+  updateSelBar();
 }
 
 function markPlaying() {
@@ -1693,6 +1783,20 @@ function bindEvents() {
   $('#edCancel').onclick = () => $('#editDlg').close();
   $('#search').oninput = e => { state.query = e.target.value; renderRows(); };
   $('#sortBtn').onclick = e => openSortMenu(e.currentTarget);
+  $('#selectModeBtn').onclick = () => setSelectMode(!state.selecting);
+  $('#selClose').onclick = () => setSelectMode(false);
+  $('#selAll').onclick = () => {
+    const vis = visibleItems().map(i => i.id);
+    if (state.selected.size === vis.length && vis.length) state.selected.clear();
+    else vis.forEach(id => state.selected.add(id));
+    renderRows(); updateSelBar();
+  };
+  $('#selNone').onclick = () => { state.selected.clear(); renderRows(); updateSelBar(); };
+  $('#selFav').onclick = bulkFav;
+  $('#selAddList').onclick = e => openBulkListMenu(e.currentTarget);
+  $('#selRemoveList').onclick = () => removeFromList(selIds());
+  $('#selDelete').onclick = bulkDelete;
+  $('#selQueue').onclick = bulkAddQueue;
   $('#listsBtn').onclick = () => setListsOpen(!$('#app').classList.contains('lists-open'));
   $('#searchBtn').onclick = () => setSearching(true);
   $('#searchClose').onclick = () => setSearching(false);
@@ -1714,8 +1818,14 @@ function bindEvents() {
     const al = e.target.closest('.album'); if (al) return setView('album', al.dataset.album);
     const row = e.target.closest('.row'); if (!row) return;
     const id = row.dataset.id;
-    if (act?.dataset.act === 'fav') return toggleFav(id);
-    if (act?.dataset.act === 'more') return openMenu(act, id);
+    if (act?.dataset.act === 'fav' && !state.selecting) return toggleFav(id);
+    if (act?.dataset.act === 'more' && !state.selecting) return openMenu(act, id);
+    /* En modo selección (o con Shift/Ctrl+clic) se marca la fila sin reproducirla */
+    if (state.selecting || e.shiftKey || e.ctrlKey || e.metaKey || act?.dataset.act === 'sel') {
+      if (!state.selecting) setSelectMode(true);
+      toggleSel(id, e.shiftKey);
+      return;
+    }
     if (id === state.currentId) togglePlay(); else playFromView(id);
   });
   rows.addEventListener('keydown', e => {
@@ -1728,11 +1838,11 @@ function bindEvents() {
   $('#menu').addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.sort) { state.sort = b.dataset.sort; closeMenu(); renderRows(); return; }
-    const id = $('#menu').dataset.id; closeMenu();
-    if (b.dataset.m === 'add') addToList(b.dataset.list, id);
-    else if (b.dataset.m === 'newlist') newList(id);
-    else if (b.dataset.m === 'remove') removeFromList(id);
-    else if (b.dataset.m === 'delete') deleteItem(id);
+    const id = $('#menu').dataset.id, ids = $('#menu').dataset.bulk === '1' ? selIds() : [id]; closeMenu();
+    if (b.dataset.m === 'add') addToList(b.dataset.list, ids);
+    else if (b.dataset.m === 'newlist') newList(ids);
+    else if (b.dataset.m === 'remove') removeFromList(ids);
+    else if (b.dataset.m === 'delete') deleteItems(ids);
     else if (b.dataset.m === 'edit') editItem(id);
     else if (b.dataset.m === 'goalbum') { const it = state.items.get(id); if (it) setView('album', albumKey(it.album)); }
   });
@@ -1808,7 +1918,8 @@ function bindEvents() {
   addEventListener('keydown', e => {
     if (e.target.closest('input,select,textarea,dialog')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === 'Escape') { if (!$('#menu').hidden) closeMenu(); else if (state.expanded) setExpanded(false); else setListsOpen(false); return; }
+    if (e.key === 'Escape') { if (!$('#menu').hidden) closeMenu(); else if (state.selecting) setSelectMode(false); else if (state.expanded) setExpanded(false); else setListsOpen(false); return; }
+    if (e.key.toLowerCase() === 'a' && state.selecting) { e.preventDefault(); $('#selAll').click(); return; }
     if (e.key === ' ' && !e.target.closest('button,.row,.menu')) { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); e.shiftKey ? step(1) : (audio.currentTime += CONFIG.seekStepSec); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? prev() : (audio.currentTime -= CONFIG.seekStepSec); }

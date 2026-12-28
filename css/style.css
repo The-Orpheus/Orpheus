@@ -303,6 +303,23 @@ h1 {
 #headToggle .i { transition: transform .2s; }
 #headToggle[aria-expanded="true"] .i { transform: rotate(180deg); }   /* flecha arriba = ocultar la barra */
 
+/* --- Barra de selección múltiple (aparece al pulsar «Seleccionar») --- */
+.sel-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 18px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--line);
+}
+.sel-count { font-size: .9rem; color: var(--muted); white-space: nowrap; }
+.sel-count strong { color: var(--accent-text); font-size: 1rem; }
+.sel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sel-sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+#selectModeBtn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-text); }
+
 
 /* =====================================================================
    6. COMPONENTES
@@ -441,6 +458,23 @@ input[type=range]::-moz-range-thumb    { width: 10px; height: 10px; border-radiu
   transition: background .12s;
 }
 .row:hover { background: var(--panel2); }
+.row.sel { background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); }
+
+/* Casilla de selección múltiple (solo visible en modo selección) */
+.sel-box {
+  display: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--muted);
+  border-radius: 5px;
+  color: var(--on-accent);
+}
+.sel-box .i { width: 14px; height: 14px; stroke-width: 3; opacity: 0; }
+.app.selecting .row { grid-template-columns: 20px 48px minmax(0, 1.4fr) minmax(0, 1fr) 54px 36px 36px; }
+.app.selecting .sel-box { display: grid; }
+.app.selecting .row.sel .sel-box { background: var(--accent); border-color: var(--accent); }
+.app.selecting .row.sel .sel-box .i { opacity: 1; }
 
 /* Canción seleccionada: aquí manda el naranja */
 .row.current { background: var(--panel2); box-shadow: inset 3px 0 0 var(--accent); }
@@ -734,7 +768,12 @@ dialog.import-dlg { width: min(94vw, 560px); max-height: min(90dvh, 720px); over
   .head .lbl { display: none; }
   .rows { padding: 2px 8px 16px; }
   .row { grid-template-columns: 48px minmax(0, 1fr) 36px 36px; gap: 10px; }
+  .app.selecting .row { grid-template-columns: 20px 48px minmax(0, 1fr) 36px 36px; gap: 10px; }
   .alb, .dur { display: none; }
+  .sel-bar { padding: 6px 8px; gap: 6px; }
+  .sel-actions { gap: 4px; }
+  .sel-actions .lbl { display: none; }
+  .sel-sep { display: none; }
 
   /* Reproductor cerrado: una sola fila (portada, texto, anterior, play, siguiente) y la posición como línea fina arriba */
   .player {
