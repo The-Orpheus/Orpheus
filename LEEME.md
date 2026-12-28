@@ -35,4 +35,5 @@ Orpheus/
 - Los cambios se suben a los pocos segundos; si cierras la pestaña con cambios sin subir, el navegador te avisa.
 - `worker/worker.js` solo contiene el nombre de tu bucket y su dirección pública, nunca claves ni contraseñas (esas viven en Cloudflare).
 - **Etiquetas al añadir archivos:** se leen título, autor, álbum, nº de pista y carátula en MP3 (ID3v2/ID3v1), FLAC, OGG/Opus (Vorbis comments), M4A/MP4 (átomos iTunes) y WAV (`LIST/INFO` y chunk `id3`). En los formatos sin etiquetas se usa el nombre del archivo.
-- Si editas `js/app.js` o `css/style.css`, sube también `index.html` con el número `?v=` cambiado (por ejemplo `?v=14`) para que los navegadores descarguen la versión nueva.
+- Si editas `js/app.js` o `css/style.css`, sube también `index.html` con el número `?v=` cambiado (por ejemplo `?v=15`) para que los navegadores descarguen la versión nueva.
+- En PC, al abrir el reproductor a pantalla completa, la portada se muestra a la izquierda como un disco que gira mientras suena la música; la cola va a la derecha y los controles siguen abajo.

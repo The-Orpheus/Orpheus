@@ -1561,6 +1561,7 @@ function updateNowPlaying() {
 }
 function updatePlayIcon() {
   const playing = !audio.paused && !audio.ended;
+  $('#player').classList.toggle('playing', playing);  // gira el CD del reproductor a pantalla completa
   $('#playBtn use').setAttribute('href', playing ? '#i-pause' : '#i-play');
   $('#playBtn').setAttribute('aria-label', playing ? 'Pausar' : 'Reproducir');
   $('#miniPlay use').setAttribute('href', playing ? '#i-pause' : '#i-play');

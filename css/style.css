@@ -1000,6 +1000,80 @@ dialog.import-dlg { width: min(94vw, 560px); max-height: min(90dvh, 720px); over
   .player.expanded .play-btn { width: 52px; height: 52px; }
 }
 
+/* --- Reproductor a pantalla completa en PC: CD girando a la izquierda, cola a la derecha --- */
+@keyframes disc-spin { to { transform: rotate(360deg); } }
+
+@media (min-width: 821px) {
+  .player.expanded .p-scroll {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    gap: clamp(20px, 3vw, 48px);
+    padding: 26px clamp(24px, 4vw, 64px) 14px;
+    overflow: hidden;                       /* cada columna gestiona su propio desplazamiento */
+  }
+  .player.expanded .now,
+  .player.expanded .queue { width: auto; flex: none; min-height: 0; }
+  .player.expanded .now { justify-content: center; }
+
+  /* Portada como CD: gira solo mientras suena la música */
+  .player.expanded .np-cover {
+    position: relative;
+    width: clamp(220px, min(42vw, 52vh), 520px);
+    height: clamp(220px, min(42vw, 52vh), 520px);
+    border-radius: 50%;
+    background: #181a1f;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .08);
+    z-index: 0;
+  }
+  .player.expanded .np-cover > img,
+  .player.expanded .np-cover > .ph {
+    border-radius: 50%;
+    animation: disc-spin 18s linear infinite;
+    animation-play-state: paused;
+  }
+  .player.expanded.playing .np-cover > img,
+  .player.expanded.playing .np-cover > .ph { animation-play-state: running; }
+  /* Reflejo del disco (fijo) y agujero central */
+  .player.expanded .np-cover::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: 50%;
+    background: conic-gradient(from 210deg, transparent 0 18%, rgba(255, 255, 255, .2) 28%, transparent 40% 68%, rgba(255, 255, 255, .12) 78%, transparent 90%);
+    pointer-events: none;
+  }
+  .player.expanded .np-cover::after {
+    content: '';
+    position: absolute;
+    left: 50%; top: 50%;
+    z-index: 2;
+    width: 15%; height: 15%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: radial-gradient(circle, var(--bg) 0 42%, #b9bec7 44% 62%, rgba(255, 255, 255, .7) 64% 100%);
+    box-shadow: 0 0 0 2px rgba(0, 0, 0, .35);
+    pointer-events: none;
+  }
+  .player.expanded .np-text { max-width: 100%; }
+  .player.expanded .np-t { font-size: 1.7rem; }
+
+  /* Lista de canciones a la derecha, con desplazamiento propio */
+  .player.expanded .queue {
+    align-self: stretch;
+    padding: 8px 0 8px clamp(16px, 2.5vw, 34px);
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  .player.expanded .q-scroll { flex: 1; overflow-y: auto; }
+  .player.expanded .q-head { padding: 0 10px 10px; }
+  .player.expanded .ctrl { padding: 12px max(24px, 4vw) calc(env(safe-area-inset-bottom, 0px) + 10px); }
+  .player.expanded .vol { padding: 0 16px 14px; }
+  .player.expanded .mini { display: none; }  /* en PC no hay desplazamiento vertical general */
+}
+
 
 /* =====================================================================
    12. BOTÓN DE LISTAS (despliega las secciones y oculta el resto de botones)
